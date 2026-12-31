@@ -14,7 +14,9 @@ object UsbStreamService {
     private const val TAG = "StylusBridgeUsbService"
     private var fileDescriptor: ParcelFileDescriptor? = null
     private var workerThread: Thread? = null
-    
+    private var watcherThread: Thread? = null
+    private var transport: NativeTransport? = null
+
     // Native zero-allocation packet ring
     private val queue = NativeQueue()
 
@@ -41,30 +43,55 @@ object UsbStreamService {
         }
 
         return try {
-            fileDescriptor = usbManager.openAccessory(accessory)
+            val pfd = usbManager.openAccessory(accessory)
 
-            if (fileDescriptor == null) {
+            if (pfd == null) {
                 Log.e(TAG, "OS refused to open accessory. PC app likely not running.")
                 return false
             }
-
-            val fd: FileDescriptor = fileDescriptor!!.fileDescriptor
-            val rawOutputStream = FileOutputStream(fd)
-
-            isStreamOpen = true
-            queue.clear()
-
-            workerThread = Thread {
-                writeLoop(rawOutputStream)
-            }.apply {
-                name = "StylusBridge-UsbWriter"
-                start()
-            }
+            fileDescriptor = pfd
 
             // Read preference once at connection time — not per-event
             val stylusOnly = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
                 .getBoolean("stylus_only", false)
             currentListener = TouchListener(queue.sink, stylusOnly)
+            queue.clear()
+
+            if (NativeCore.nativeAvailable) {
+                val fd = pfd.detachFd()
+                fileDescriptor = null
+                val handle = NativeCore.transportStartFd(queue.handle, fd, 0)
+                if (handle == 0L) {
+                    Log.e(TAG, "Failed to start native USB transport")
+                    currentListener = null
+                    return false
+                }
+                val native = NativeTransport(handle)
+                transport = native
+                isStreamOpen = true
+                watcherThread = Thread {
+                    while (isStreamOpen) {
+                        if (native.awaitClosed(500)) {
+                            if (isStreamOpen) closeStream()
+                            break
+                        }
+                    }
+                }.apply {
+                    name = "StylusBridge-UsbWatcher"
+                    isDaemon = true
+                    start()
+                }
+            } else {
+                val fd: FileDescriptor = pfd.fileDescriptor
+                val rawOutputStream = FileOutputStream(fd)
+                isStreamOpen = true
+                workerThread = Thread {
+                    writeLoop(rawOutputStream)
+                }.apply {
+                    name = "StylusBridge-UsbWriter"
+                    start()
+                }
+            }
 
             Log.d(TAG, "USB Stream Opened Successfully")
             true
@@ -84,7 +111,7 @@ object UsbStreamService {
                 // Waits up to 100ms for data, drains it instantly if available.
                 // The heartbeat tells the desktop that a motionless pen is still there.
                 val hasData = queue.drain(stream, 100)
-                
+
                 if (!hasData) {
                     stream.write(heartbeat)
                 }
@@ -101,12 +128,23 @@ object UsbStreamService {
     fun closeStream() {
         Log.d(TAG, "Closing Stream...")
         isStreamOpen = false
+
+        val native = transport
+        transport = null
+        native?.close()
+
         try {
             workerThread?.interrupt()
             workerThread?.join(1000)
         } catch (e: Exception) {}
-
         workerThread = null
+
+        val watcher = watcherThread
+        watcherThread = null
+        if (watcher != null && watcher !== Thread.currentThread()) {
+            try { watcher.join(1000) } catch (_: Exception) {}
+        }
+
         currentListener = null
 
         try {

@@ -94,7 +94,20 @@ This document records the critical bug classes found during the Rust-core integr
 
 **Tests that catch it:** benchmark harness; `NativeCoreTest` and existing fallback JUnit tests; Perfetto allocation/GC check on device.
 
-## 8. JNI boundary validation
+## 8. Transport teardown and fd ownership
+
+**Bug found during WP4:** Fingerprint ownership of every descriptor/stream crossing a language boundary. On Android, `ParcelFileDescriptor.fromSocket(socket)` shares the socket's fd; closing the PFD and the Socket can double-close, and passing the raw fd while a Java `Socket` finalizer still owns it can close a reused descriptor. RFCOMM `BluetoothSocket` exposes no public fd at all.
+
+**Avoid:**
+- For TCP fds, duplicate first (`ParcelFileDescriptor.dup(pfd.fileDescriptor)`), detach the duplicate for Rust, detach the original PFD wrapper, then close the Java `Socket` exactly once.
+- For AOA usb fds, `detachFd()` transfers ownership; the Java side must not close the PFD afterwards.
+- For `BluetoothSocket`, use the JNI `OutputStream` sink adapter instead of hidden-API fd extraction; close the socket to unblock in-flight writes, then stop/join the Rust transport.
+- Rust transports own their fd and close it exactly once after both writer/reader threads join. `stop()` must be idempotent, serialize concurrent stops, and `shutdown()` the fd to wake blocked I/O.
+- Test every transport with: write packets, idle heartbeat, peer silence timeout, double stop, stop while writing, and handle destroy while a waiter is blocked.
+
+**Tests that catch it:** `transport::tests` (fd writer/heartbeat/reader/timeout/idempotent stop), `wifi::tests::discovery_handshake_and_streaming`, desktop `test_wificlient` in both `USE_RUST_WIFI=ON` and `OFF` modes, and Android `NativeCoreTest`.
+
+## 9. JNI boundary validation
 
 **Bug found/hardened:** Passing an invalid offset or a short Java array would have thrown a pending Java exception from JNI while Rust returned normally, surfacing as a crash on the caller thread.
 
@@ -116,11 +129,16 @@ cargo test
 cargo check --target x86_64-linux-android
 cargo run --release --example bench
 
-# Desktop C++ / CMake + CTest (golden fixtures included)
+# Desktop C++ / CMake + CTest (Rust Wi-Fi, plus Qt Wi-Fi fallback)
 cd ../stylusbridge-desktop
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DUSE_RUST_WIFI=ON
 cmake --build build -j
 ctest --test-dir build --output-on-failure
+
+cmake -B build-wifioff -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+      -DUSE_RUST_CORE=ON -DUSE_RUST_WIFI=OFF
+cmake --build build-wifioff -j --target test_wificlient
+./build-wifioff/tests/test_wificlient
 
 # Android JVM tests (use a real JDK, not a JRE-only install)
 cd ../stylusbridge-android

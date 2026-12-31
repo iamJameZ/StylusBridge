@@ -22,8 +22,10 @@ stylusbridge-core/       Shared Rust crate (std only, no external crates on Linu
 ├── src/ring.rs          Fixed-capacity queue with drop-oldest-move eviction
 ├── src/stylus.rs        Stylus state machine + batched uinput frame builder
 ├── src/uinput.rs        Linux /dev/uinput setup and single-write flush
+├── src/transport.rs     Shared fd/stream writer + heartbeat + link-timeout reader
+├── src/wifi.rs          Rust-owned Wi-Fi discovery, handshake v2 and stream loop
 ├── src/ffi.rs           C ABI for the desktop client (inkbridge.h)
-└── src/android.rs       JNI ABI + tilt math + packet packing for Android
+└── src/android.rs       JNI ABI + tilt math + packet packing + transport registry
 
 stylusbridge-desktop/    Qt 5 / C++20 Linux client (CMake, optional USE_RUST_CORE)
 stylusbridge-android/    Kotlin / Compose Android client (Gradle, JNI)
@@ -42,6 +44,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 Pass `-DUSE_RUST_CORE=OFF` to build the original C++ hot path without Rust.
+Pass `-DUSE_RUST_WIFI=OFF` to keep the Qt Wi-Fi socket transport instead of the Rust
+transport (requires `USE_RUST_CORE=ON`).
 
 ## Testing the Rust core
 

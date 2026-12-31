@@ -12,7 +12,7 @@
 | WP1 — `wire` + `crypto` | **Done** | `stylusbridge-core/src/{wire,crypto}.rs`, pure-Rust SHA-256/HMAC-SHA256, unit tests |
 | WP2 — desktop hot path + C ABI | **Done** | `pressure`, `geometry`, `stylus`, `uinput`, `ffi`, `inkbridge.h`; CMake `USE_RUST_CORE` option; all 3 transports feed `ink_stylus_feed`; legacy C++ path kept behind `USE_RUST_CORE=OFF` |
 | WP3 — Android native ring + JNI | **Done** | `android.rs` JNI, `NativeCore.kt`, `NativeQueue.kt`, `PacketSink.kt`; `TouchListener` batches historical samples in one native call; JVM fallback keeps unit tests runnable |
-| WP4 — Rust-owned transport I/O | Not started | Transports still owned by Qt/Kotlin sockets; feeds go through Rust core |
+| WP4 — Rust-owned transport I/O | Implemented (hardware matrix pending) | Desktop Bluetooth direct callback; Rust Wi-Fi transport behind `USE_RUST_WIFI` (Qt fallback tested); Android native fd transports for USB/TCP and JNI stream sink for RFCOMM with shared 100 ms heartbeat; Kotlin fallback when native `.so` absent |
 | WP5 — Legacy cleanup & release | Not started | Dead C++ files (`hid.cpp`, `log.c`, `error.c`, etc.) retained for `test_virtualstylus` until tests are ported |
 
 ---

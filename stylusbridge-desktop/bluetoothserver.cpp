@@ -184,14 +184,23 @@ void BluetoothServer::onClientDisconnected() {
 void BluetoothServer::onDataReady() {
     if (!m_socket) return;
 
+    if (onRawData) {
+        char buf[512];
+        while (m_socket->bytesAvailable() > 0) {
+            const qint64 n = m_socket->read(buf, sizeof(buf));
+            if (n <= 0) break;
+            onRawData(buf, static_cast<std::size_t>(n));
+        }
+        return;
+    }
+
     // Read all available bytes and emit them. Backend's handleBluetoothData()
     // handles the packet framing, exactly as handleWifiData() does.
     // We loop in case multiple chunks are queued.
     while (m_socket->bytesAvailable() > 0) {
         QByteArray data = m_socket->readAll();
-        if (!data.isEmpty()) {
-            emit dataReceived(data);
-        }
+        if (data.isEmpty()) break;
+        emit dataReceived(data);
     }
 }
 

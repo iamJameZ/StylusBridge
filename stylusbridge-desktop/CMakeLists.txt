@@ -4,6 +4,7 @@ cmake_minimum_required(VERSION 3.16)
 project(StylusBridge VERSION 0.1.0 LANGUAGES CXX C)
 
 option(USE_RUST_CORE "Use the Rust stylusbridge-core input hot path" ON)
+option(USE_RUST_WIFI "Use the Rust Wi-Fi transport (requires USE_RUST_CORE)" ON)
 
 # -----------------------------------------------------------------------------
 # 1. Project Configuration & C++20 Standard
@@ -107,6 +108,9 @@ if(USE_RUST_CORE)
     add_custom_target(rust_core DEPENDS "${RUST_CORE_A}")
     add_dependencies(StylusBridge rust_core)
     target_compile_definitions(StylusBridge PRIVATE USE_RUST_CORE)
+    if(USE_RUST_WIFI)
+        target_compile_definitions(StylusBridge PRIVATE USE_RUST_WIFI)
+    endif()
     target_link_libraries(StylusBridge PRIVATE "${RUST_CORE_A}" pthread dl m)
 endif()
 

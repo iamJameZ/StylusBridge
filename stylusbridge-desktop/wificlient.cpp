@@ -7,6 +7,10 @@
 #include <QNetworkInterface>
 #include <QNetworkProxy>
 #include <QRandomGenerator>
+#include <QMetaObject>
+#ifdef USE_RUST_WIFI
+#include "inkbridge.h"
+#endif
 
 // Handshake format: see WifiHandshake.kt, which must match.
 static const QByteArray MAGIC        = "INKB";
@@ -58,8 +62,10 @@ bool WifiClient::isDirectAddress(const QHostAddress &address)
 
 WifiClient::WifiClient(quint16 port, QObject *parent)
     : QObject(parent), m_port(port)
+#ifndef USE_RUST_WIFI
     , m_socket(new QTcpSocket(this)), m_probeSocket(new QUdpSocket(this)), m_retryTimer(new QTimer(this))
     , m_deadline(new QTimer(this)), m_linkTimer(new QTimer(this))
+#endif
 {
     directAddresses = [] {
         QList<QHostAddress> list;
@@ -74,6 +80,11 @@ WifiClient::WifiClient(quint16 port, QObject *parent)
         return list;
     };
 
+#ifdef USE_RUST_WIFI
+    m_rust = ink_wifi_new(this, &WifiClient::wifiEventTrampoline,
+                          &WifiClient::wifiDataTrampoline,
+                          &WifiClient::wifiAddressesTrampoline);
+#else
     m_probeSocket->setProxy(QNetworkProxy::NoProxy);
     connect(m_probeSocket, &QUdpSocket::readyRead, this, &WifiClient::onProbeAnswer);
     m_socket->setProxy(QNetworkProxy::NoProxy);
@@ -93,10 +104,31 @@ WifiClient::WifiClient(quint16 port, QObject *parent)
     connect(m_socket, &QTcpSocket::stateChanged, this, [this](QAbstractSocket::SocketState state) {
         if (state == QAbstractSocket::UnconnectedState) dropAndRetry();
     });
+#endif
+}
+
+WifiClient::~WifiClient()
+{
+#ifdef USE_RUST_WIFI
+    if (m_rust) {
+        ink_wifi_free(m_rust);
+        m_rust = nullptr;
+    }
+#endif
 }
 
 void WifiClient::start(const QString &password, const QHostAddress &knownAddress)
 {
+#ifdef USE_RUST_WIFI
+    QMetaObject::invokeMethod(this, [this, password, knownAddress] {
+        stop();
+        if (!m_rust) return;
+        const QByteArray pass = password.toUtf8();
+        const uint32_t known = knownAddress.isNull() ? 0u : knownAddress.toIPv4Address();
+        const uint64_t timeout = linkTimeoutMs > 0 ? uint64_t(linkTimeoutMs) : 3000;
+        ink_wifi_start(m_rust, m_port, pass.constData(), known, timeout, onRawData != nullptr);
+    });
+#else
     QMetaObject::invokeMethod(this, [this, password, knownAddress] {
         stop();
         m_password = password;
@@ -113,10 +145,16 @@ void WifiClient::start(const QString &password, const QHostAddress &knownAddress
         m_state = State::Waiting;
         tryConnect();
     });
+#endif
 }
 
 void WifiClient::stop()
 {
+#ifdef USE_RUST_WIFI
+    QMetaObject::invokeMethod(this, [this] {
+        if (m_rust) ink_wifi_stop(m_rust);
+    });
+#else
     QMetaObject::invokeMethod(this, [this] {
         const bool wasStreaming = m_state == State::Streaming;
         m_state = State::Idle; // First, so that closing the socket doesn't trigger a retry
@@ -131,7 +169,88 @@ void WifiClient::stop()
             emit disconnected();
         }
     });
+#endif
 }
+
+#ifdef USE_RUST_WIFI
+void WifiClient::wifiEventTrampoline(void *ctx, int event, const char *text)
+{
+    static_cast<WifiClient *>(ctx)->handleRustEvent(event, text);
+}
+
+void WifiClient::wifiDataTrampoline(void *ctx, const uint8_t *data, std::size_t len)
+{
+    static_cast<WifiClient *>(ctx)->handleRustData(data, len);
+}
+
+uint32_t WifiClient::wifiAddressesTrampoline(void *ctx, int kind, uint32_t *out, std::size_t cap)
+{
+    auto *self = static_cast<WifiClient *>(ctx);
+    const QList<QHostAddress> list = kind == 0 ? self->directAddresses() : self->probeAddresses();
+    std::size_t count = 0;
+    for (const QHostAddress &address : list) {
+        if (count >= cap) break;
+        if (address.protocol() != QAbstractSocket::IPv4Protocol) continue;
+        out[count++] = address.toIPv4Address();
+    }
+    return static_cast<uint32_t>(count);
+}
+
+void WifiClient::handleRustData(const uint8_t *data, std::size_t len)
+{
+    if (onRawData) {
+        onRawData(reinterpret_cast<const char *>(data), len);
+        return;
+    }
+    const QByteArray copy(reinterpret_cast<const char *>(data), static_cast<int>(len));
+    QMetaObject::invokeMethod(this, [this, copy] {
+        decoder.feed(copy.constData(), static_cast<std::size_t>(copy.size()));
+    }, Qt::QueuedConnection);
+}
+
+void WifiClient::handleRustEvent(int event, const char *text)
+{
+    const QString message = QString::fromUtf8(text ? text : "");
+    switch (event) {
+    case 0: // status
+        QMetaObject::invokeMethod(this, [this, message] {
+            emit statusChanged(message);
+        }, Qt::QueuedConnection);
+        break;
+    case 1: // connected
+        QMetaObject::invokeMethod(this, [this, message] {
+            decoder.reset();
+            emit connected(message);
+        }, Qt::QueuedConnection);
+        break;
+    case 2: // disconnected
+        if (onStreamEnded) onStreamEnded();
+        QMetaObject::invokeMethod(this, [this] {
+            emit disconnected();
+        }, Qt::QueuedConnection);
+        break;
+    case 3: // notFound
+        QMetaObject::invokeMethod(this, [this] { emit notFound(); }, Qt::QueuedConnection);
+        break;
+    case 4: // passwordRejected
+        QMetaObject::invokeMethod(this, [this] { emit passwordRejected(); }, Qt::QueuedConnection);
+        break;
+    case 5: { // losesTabletWhileDrawing(local IPv4)
+        QMetaObject::invokeMethod(this, [this, message] {
+            const QHostAddress local(message);
+            QString name;
+            for (const QNetworkInterface &interface : QNetworkInterface::allInterfaces())
+                for (const QNetworkAddressEntry &entry : interface.addressEntries())
+                    if (entry.ip() == local) name = interface.name();
+            emit losesTabletWhileDrawing(name);
+        }, Qt::QueuedConnection);
+        break;
+    }
+    default:
+        break;
+    }
+}
+#endif
 
 // One round of looking for the tablet. Runs every second until connected.
 void WifiClient::tryConnect()

@@ -118,10 +118,9 @@ Backend::Backend(QObject *parent)
     });
 
 #ifdef USE_RUST_CORE
-    connect(m_bluetoothServer, &BluetoothServer::dataReceived,
-            this, [feedRust](const QByteArray &data) {
-                feedRust(data.constData(), static_cast<std::size_t>(data.size()));
-            });
+    m_bluetoothServer->onRawData = [feedRust](const char *data, std::size_t len) {
+        feedRust(data, len);
+    };
 #else
     connect(m_bluetoothServer, &BluetoothServer::dataReceived,
             this, [this](const QByteArray &data) { m_bluetoothDecoder.feed(data.constData(), data.size()); });

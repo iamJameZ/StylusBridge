@@ -5,6 +5,7 @@
 //! Kotlin keeps Android framework APIs (USB/TCP/Bluetooth lifecycles, Compose
 //! UI) and calls `NativeCore.waitForDataAndDrain` from its writer threads.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ring::DefaultRing;
@@ -61,7 +62,7 @@ pub fn encode_sample(
 }
 
 pub struct NativeSession {
-    ring: DefaultRing,
+    ring: Arc<DefaultRing>,
 }
 
 impl Default for NativeSession {
@@ -73,8 +74,12 @@ impl Default for NativeSession {
 impl NativeSession {
     pub fn new() -> Self {
         Self {
-            ring: DefaultRing::new(),
+            ring: Arc::new(DefaultRing::new()),
         }
+    }
+
+    pub fn ring(&self) -> Arc<DefaultRing> {
+        Arc::clone(&self.ring)
     }
 
     /// Encodes `count` historical/current samples in one call with no allocation.
@@ -178,18 +183,173 @@ mod tests {
 mod jni_bindings {
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::os::unix::io::FromRawFd;
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
-    use jni::objects::{JByteArray, JClass, JFloatArray};
-    use jni::sys::{jboolean, jbyte, jfloat, jint, jlong, jsize};
-    use jni::JNIEnv;
+    use jni::objects::{GlobalRef, JByteArray, JClass, JFloatArray, JObject, JValue};
+    use jni::sys::{jarray, jboolean, jbyte, jfloat, jint, jlong, jsize};
+    use jni::{JNIEnv, JavaVM};
 
     use super::NativeSession;
+    use crate::ring::DefaultRing;
+    use crate::transport::{FdTransport, TransportControl, TransportState, HEARTBEAT_INTERVAL};
+    use crate::wire::PenPacket;
 
     static SESSIONS: OnceLock<Mutex<HashMap<jlong, Arc<NativeSession>>>> = OnceLock::new();
     static NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
+    static TRANSPORTS: OnceLock<Mutex<HashMap<jlong, Arc<dyn TransportControl>>>> = OnceLock::new();
+    static NEXT_TRANSPORT: AtomicI64 = AtomicI64::new(1);
+
+    fn transports() -> &'static Mutex<HashMap<jlong, Arc<dyn TransportControl>>> {
+        TRANSPORTS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn insert_transport(transport: Arc<dyn TransportControl>) -> jlong {
+        let handle = NEXT_TRANSPORT.fetch_add(1, Ordering::Relaxed);
+        transports()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(handle, transport);
+        handle
+    }
+
+    fn get_transport(handle: jlong) -> Option<Arc<dyn TransportControl>> {
+        transports()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&handle)
+            .cloned()
+    }
+
+    fn close_owned_fd(fd: jint) {
+        if fd >= 0 {
+            unsafe { drop(std::fs::File::from_raw_fd(fd)) };
+        }
+    }
+
+    const STREAM_SCRATCH: usize = 256 * crate::wire::PACKET_SIZE;
+
+    struct StreamResources {
+        vm: JavaVM,
+        stream: GlobalRef,
+        writer: std::thread::JoinHandle<()>,
+    }
+
+    struct JavaStreamTransport {
+        state: Arc<TransportState>,
+        resources: Mutex<Option<StreamResources>>,
+    }
+
+    impl JavaStreamTransport {
+        fn start(ring: Arc<DefaultRing>, env: &JNIEnv, stream: JObject) -> Option<Arc<Self>> {
+            let vm = env.get_java_vm().ok()?;
+            let worker_vm = env.get_java_vm().ok()?;
+            let stream_ref = env.new_global_ref(stream).ok()?;
+            let worker_stream = stream_ref.clone();
+            let state = TransportState::new();
+            let worker_state = Arc::clone(&state);
+            let writer = std::thread::Builder::new()
+                .name("stylusbridge-stream-writer".into())
+                .spawn(move || {
+                    let mut env = match worker_vm.attach_current_thread_as_daemon() {
+                        Ok(env) => env,
+                        Err(_) => {
+                            worker_state.signal_closed();
+                            return;
+                        }
+                    };
+                    let array = match env.new_byte_array(STREAM_SCRATCH as jsize) {
+                        Ok(array) => array,
+                        Err(_) => {
+                            worker_state.signal_closed();
+                            return;
+                        }
+                    };
+                    let array_ref = match env.new_global_ref(array) {
+                        Ok(array_ref) => array_ref,
+                        Err(_) => {
+                            worker_state.signal_closed();
+                            return;
+                        }
+                    };
+                    let mut scratch = [0u8; STREAM_SCRATCH];
+                    while !worker_state.is_closed() {
+                        let n = ring.wait_for_data_and_drain_count(&mut scratch, HEARTBEAT_INTERVAL);
+                        if worker_state.is_closed() {
+                            break;
+                        }
+                        let data: &[u8] = if n > 0 {
+                            &scratch[..n]
+                        } else {
+                            PenPacket::HEARTBEAT.as_slice()
+                        };
+                        let signed: &[jbyte] = unsafe {
+                            std::slice::from_raw_parts(data.as_ptr() as *const jbyte, data.len())
+                        };
+                        let arr: JByteArray =
+                            unsafe { JByteArray::from_raw(array_ref.as_obj().as_raw() as jarray) };
+                        if env.set_byte_array_region(arr, 0, signed).is_err() {
+                            let _ = env.exception_clear();
+                            worker_state.signal_closed();
+                            break;
+                        }
+                        let call = env.call_method(
+                            worker_stream.as_obj(),
+                            "write",
+                            "([BII)V",
+                            &[
+                                JValue::Object(array_ref.as_obj()),
+                                JValue::Int(0),
+                                JValue::Int(data.len() as jint),
+                            ],
+                        );
+                        if call.is_err() || env.exception_check().unwrap_or(false) {
+                            let _ = env.exception_clear();
+                            worker_state.signal_closed();
+                            break;
+                        }
+                    }
+                })
+                .ok()?;
+            Some(Arc::new(Self {
+                state,
+                resources: Mutex::new(Some(StreamResources {
+                    vm,
+                    stream: stream_ref,
+                    writer,
+                })),
+            }))
+        }
+    }
+
+    impl TransportControl for JavaStreamTransport {
+        fn wait_closed(&self, timeout: Duration) -> bool {
+            self.state.wait_closed(timeout)
+        }
+
+        fn stop(&self) {
+            let mut guard = self
+                .resources
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.state.signal_closed();
+            if let Some(resources) = guard.take() {
+                if let Ok(mut env) = resources.vm.attach_current_thread_as_daemon() {
+                    let _ = env.call_method(resources.stream.as_obj(), "close", "()V", &[]);
+                    let _ = env.exception_clear();
+                }
+                let _ = resources.writer.join();
+            }
+        }
+    }
+
+    impl Drop for JavaStreamTransport {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
 
     thread_local! {
         static FLOAT_SCRATCH: RefCell<Vec<f32>> = RefCell::new(Vec::new());
@@ -369,6 +529,96 @@ mod jni_bindings {
             Some(session) if session.is_empty() => 1,
             Some(_) => 0,
             None => 1,
+        }
+    }
+
+    /// Starts a writer thread owning `fd`. A positive `link_timeout_ms` also
+    /// starts a keep-alive reader that closes the link after that much silence.
+    /// Ownership of `fd` always transfers to Rust.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_stylusbridge_NativeCore_nativeTransportStartFd(
+        _env: JNIEnv,
+        _class: JClass,
+        ring_handle: jlong,
+        fd: jint,
+        link_timeout_ms: jlong,
+    ) -> jlong {
+        if fd < 0 {
+            return 0;
+        }
+        let Some(session) = get_session(ring_handle) else {
+            close_owned_fd(fd);
+            return 0;
+        };
+        let link_timeout = if link_timeout_ms > 0 {
+            Some(Duration::from_millis(link_timeout_ms as u64))
+        } else {
+            None
+        };
+        let transport: Arc<dyn TransportControl> =
+            FdTransport::start(session.ring(), fd, link_timeout);
+        insert_transport(transport)
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_stylusbridge_NativeCore_nativeTransportStartStream(
+        env: JNIEnv,
+        _class: JClass,
+        ring_handle: jlong,
+        stream: JObject,
+    ) -> jlong {
+        let Some(session) = get_session(ring_handle) else {
+            return 0;
+        };
+        match JavaStreamTransport::start(session.ring(), &env, stream) {
+            Some(transport) => insert_transport(transport),
+            None => 0,
+        }
+    }
+
+    /// Blocks up to `timeout_ms` and returns true once the transport ended.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_stylusbridge_NativeCore_nativeTransportWaitClosed(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        timeout_ms: jlong,
+    ) -> jboolean {
+        match get_transport(handle) {
+            Some(transport) => {
+                if transport.wait_closed(Duration::from_millis(timeout_ms.max(0) as u64)) {
+                    1
+                } else {
+                    0
+                }
+            }
+            None => 1,
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_stylusbridge_NativeCore_nativeTransportStop(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+    ) {
+        if let Some(transport) = get_transport(handle) {
+            transport.stop();
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_stylusbridge_NativeCore_nativeTransportDestroy(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+    ) {
+        let removed = transports()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&handle);
+        if let Some(transport) = removed {
+            transport.stop();
         }
     }
 }

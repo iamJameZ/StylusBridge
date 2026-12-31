@@ -139,6 +139,33 @@ private slots:
         thread.wait();
     }
 
+    void rawDataCallbackReceivesStreamBytes() {
+        FakeTablet tablet;
+        QThread thread;
+        auto *client = new WifiClient(tablet.serverPort());
+        useDirect(*client);
+        std::atomic<int> bytes{0};
+        std::atomic<int> ended{0};
+        client->onRawData = [&](const char *, std::size_t len) { bytes += int(len); };
+        client->onStreamEnded = [&] { ++ended; };
+        QSignalSpy connectedSpy(client, &WifiClient::connected);
+        QSignalSpy disconnectedSpy(client, &WifiClient::disconnected);
+        connect(&thread, &QThread::finished, client, &QObject::deleteLater);
+        client->moveToThread(&thread);
+        thread.start();
+
+        client->start(PASSWORD);
+        QVERIFY(tablet.finishHandshake());
+        QTRY_COMPARE(connectedSpy.count(), 1);
+        tablet.peer->write(packet(1) + packet(2));
+        QTRY_COMPARE(bytes.load(), 44);
+        client->stop();
+        QTRY_COMPARE(disconnectedSpy.count(), 1);
+        QTRY_COMPARE(ended.load(), 1);
+        thread.quit();
+        thread.wait();
+    }
+
     void wrongPasswordIsReportedOnceAndNotRetried() {
         FakeTablet tablet;
         WifiClient client(tablet.serverPort());

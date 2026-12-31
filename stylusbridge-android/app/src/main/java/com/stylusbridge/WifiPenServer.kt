@@ -1,5 +1,6 @@
 package com.stylusbridge
 
+import android.os.ParcelFileDescriptor
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -105,19 +106,64 @@ class WifiPenServer(
         val queue = NativeQueue()
         val sink: PacketSink get() = queue.sink
         private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+        @Volatile private var transport: NativeTransport? = null
 
         fun send(data: ByteArray, offset: Int, length: Int) {
             NativeCore.writeBytes(queue.handle, data, offset, length)
         }
 
         fun start() {
+            if (NativeCore.nativeAvailable) {
+                val fd = duplicateSocketFd(socket)
+                val handle = if (fd >= 0) {
+                    NativeCore.transportStartFd(queue.handle, fd, linkTimeoutMs.toLong())
+                } else 0L
+                if (handle == 0L) {
+                    sessionEnded(this)
+                    return
+                }
+                val native = NativeTransport(handle)
+                transport = native
+                thread(name = "StylusBridge-WifiWatcher", isDaemon = true) {
+                    while (!closed.get()) {
+                        if (native.awaitClosed(500)) {
+                            if (!closed.get()) sessionEnded(this)
+                            break
+                        }
+                    }
+                }
+                return
+            }
             thread(name = "StylusBridge-WifiWriter", isDaemon = true, priority = Thread.MAX_PRIORITY) { writeLoop() }
             thread(name = "StylusBridge-WifiReader", isDaemon = true) { readLoop() }
         }
 
+        private fun duplicateSocketFd(socket: Socket): Int {
+            var pfd: ParcelFileDescriptor? = null
+            return try {
+                pfd = ParcelFileDescriptor.fromSocket(socket) ?: return -1
+                val dup = ParcelFileDescriptor.dup(pfd.fileDescriptor)
+                try {
+                    dup.detachFd()
+                } finally {
+                    try { dup.close() } catch (_: IOException) {}
+                }
+            } catch (e: IOException) {
+                -1
+            } finally {
+                // The original fd belongs to the Socket; detach the PFD wrapper
+                // first so only Socket.close() closes it (the dup stays open).
+                try { pfd?.detachFd() } catch (_: IOException) {}
+                try { socket.close() } catch (_: IOException) {}
+            }
+        }
+
         fun close() {
             if (!closed.compareAndSet(false, true)) return
+            val native = transport
+            transport = null
             try { socket.close() } catch (_: IOException) {}
+            native?.close()
             NativeCore.destroy(queue.handle)
         }
 

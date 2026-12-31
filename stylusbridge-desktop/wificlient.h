@@ -8,8 +8,13 @@
 #include <QTcpSocket>
 #include <QTimer>
 #include <QUdpSocket>
+#include <cstdint>
 #include <functional>
 #include "packetdecoder.h"
+
+#ifdef USE_RUST_WIFI
+struct InkWifiTransport;
+#endif
 
 /**
  * Connects to the StylusBridge app on the tablet over Wi-Fi, either on the tablet's
@@ -32,6 +37,7 @@ class WifiClient : public QObject
 
 public:
     explicit WifiClient(quint16 port = 4545, QObject *parent = nullptr);
+    ~WifiClient() override;
 
     // knownAddress: where the tablet was last time, or what the user entered.
     void start(const QString &password, const QHostAddress &knownAddress = {});
@@ -83,6 +89,15 @@ private:
     void noteSilence();
     void setStatus(const QString &message);
 
+#ifdef USE_RUST_WIFI
+    static void wifiEventTrampoline(void *ctx, int event, const char *text);
+    static void wifiDataTrampoline(void *ctx, const uint8_t *data, std::size_t len);
+    static uint32_t wifiAddressesTrampoline(void *ctx, int kind, uint32_t *out, std::size_t cap);
+    void handleRustEvent(int event, const char *text);
+    void handleRustData(const uint8_t *data, std::size_t len);
+    InkWifiTransport  *m_rust = nullptr;
+#endif
+
     const quint16      m_port;
     State              m_state = State::Idle;
     QString            m_password;
@@ -105,11 +120,11 @@ private:
     QElapsedTimer       m_searchTime;
 
     // Children, so that they move to the worker thread together with this.
-    QTcpSocket   *m_socket;
-    QUdpSocket   *m_probeSocket;
-    QTimer       *m_retryTimer;
-    QTimer       *m_deadline;  // For connecting and the handshake
-    QTimer       *m_linkTimer; // Sends keep-alives and notices a dead link
+    QTcpSocket   *m_socket = nullptr;
+    QUdpSocket   *m_probeSocket = nullptr;
+    QTimer       *m_retryTimer = nullptr;
+    QTimer       *m_deadline = nullptr;  // For connecting and the handshake
+    QTimer       *m_linkTimer = nullptr; // Sends keep-alives and notices a dead link
     QElapsedTimer m_lastData;
     QElapsedTimer m_lastPen;      // Invalid until the pen is used
     QElapsedTimer m_firstSilence; // While drawing

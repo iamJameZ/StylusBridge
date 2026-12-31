@@ -23,10 +23,12 @@ object BluetoothStreamService {
 
     private var socket: BluetoothSocket? = null
     private var workerThread: Thread? = null
-    
+    private var watcherThread: Thread? = null
+    private var transport: NativeTransport? = null
+
     // Native zero-allocation packet ring
     private val queue = NativeQueue()
-    
+
     @Volatile private var isStreamOpen = false
     private var currentListener: TouchListener? = null
 
@@ -48,24 +50,47 @@ object BluetoothStreamService {
 
         return try {
             btSocket.connect()
-
-            val bufferedStream = BufferedOutputStream(btSocket.outputStream, OUTPUT_BUFFER_SIZE)
-
-            socket = btSocket
-            isStreamOpen = true
-            queue.clear()
-
-            workerThread = Thread {
-                writeLoop(bufferedStream)
-            }.apply {
-                name = "StylusBridge-BtWriter"
-                priority = Thread.MAX_PRIORITY
-                start()
-            }
-
             val stylusOnly = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
                 .getBoolean("stylus_only", false)
             currentListener = TouchListener(queue.sink, stylusOnly)
+            queue.clear()
+            socket = btSocket
+
+            if (NativeCore.nativeAvailable) {
+                val handle = NativeCore.transportStartStream(queue.handle, btSocket.outputStream)
+                if (handle == 0L) {
+                    Log.e(TAG, "Failed to start native Bluetooth transport")
+                    try { btSocket.close() } catch (_: Exception) {}
+                    socket = null
+                    currentListener = null
+                    return false
+                }
+                val native = NativeTransport(handle)
+                transport = native
+                isStreamOpen = true
+                watcherThread = Thread {
+                    while (isStreamOpen) {
+                        if (native.awaitClosed(500)) {
+                            if (isStreamOpen) closeStream()
+                            break
+                        }
+                    }
+                }.apply {
+                    name = "StylusBridge-BtWatcher"
+                    isDaemon = true
+                    start()
+                }
+            } else {
+                val bufferedStream = BufferedOutputStream(btSocket.outputStream, OUTPUT_BUFFER_SIZE)
+                isStreamOpen = true
+                workerThread = Thread {
+                    writeLoop(bufferedStream)
+                }.apply {
+                    name = "StylusBridge-BtWriter"
+                    priority = Thread.MAX_PRIORITY
+                    start()
+                }
+            }
 
             Log.d(TAG, "Bluetooth stream opened successfully")
             true
@@ -73,6 +98,8 @@ object BluetoothStreamService {
         } catch (e: IOException) {
             Log.e(TAG, "RFCOMM connect() failed: ${e.message}")
             try { btSocket.close() } catch (_: Exception) {}
+            socket = null
+            currentListener = null
             false
         }
     }
@@ -81,16 +108,31 @@ object BluetoothStreamService {
         Log.d(TAG, "Closing Bluetooth stream...")
         isStreamOpen = false
 
-        try {
-            workerThread?.interrupt()
-            workerThread?.join(1000)
-        } catch (_: Exception) {}
+        val native = transport
+        transport = null
+        if (native != null) {
+            // Closing the Java socket unblocks any in-flight write in the
+            // native thread; then stop/join the native transport.
+            try { socket?.close() } catch (_: Exception) {}
+            native.close()
+        } else {
+            try {
+                workerThread?.interrupt()
+                workerThread?.join(1000)
+            } catch (_: Exception) {}
+            try { socket?.close() } catch (_: Exception) {}
+        }
 
         workerThread = null
-        currentListener = null
-
-        try { socket?.close() } catch (_: Exception) {}
         socket = null
+
+        val watcher = watcherThread
+        watcherThread = null
+        if (watcher != null && watcher !== Thread.currentThread()) {
+            try { watcher.join(1000) } catch (_: Exception) {}
+        }
+
+        currentListener = null
         queue.clear()
 
         Log.d(TAG, "Bluetooth stream closed.")
@@ -131,11 +173,11 @@ object BluetoothStreamService {
             try {
                 // Waits up to 100ms for data, drains it instantly if available
                 val hasData = queue.drain(stream, 100)
-                
+
                 if (!hasData) {
                     stream.write(HEARTBEAT)
                 }
-                
+
                 // CRUCIAL: Must flush the BufferedOutputStream to send over Bluetooth
                 stream.flush()
 

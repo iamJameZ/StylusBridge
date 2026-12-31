@@ -7,6 +7,8 @@
 #include <QBluetoothAddress>
 #include <QBluetoothUuid>
 #include <QByteArray>
+#include <cstddef>
+#include <functional>
 
 /**
  * BluetoothServer
@@ -41,6 +43,10 @@ public:
 
     bool isRunning() const;
     bool isClientConnected() const;
+
+    // When set, raw bytes are handed directly to this callback (Rust core path)
+    // instead of being re-emitted as a queued Qt signal.
+    std::function<void(const char*, std::size_t)> onRawData;
 
     // The SPP UUID — must match BluetoothStreamService.kt on Android.
     static const QBluetoothUuid SPP_UUID;

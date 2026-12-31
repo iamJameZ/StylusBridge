@@ -40,6 +40,21 @@ void ink_stylus_set_pen_button(InkStylus* handle, int32_t function);
 void ink_stylus_set_pressure_curve(InkStylus* handle, const double* xy_points, size_t count);
 float ink_stylus_current_pressure(InkStylus* handle);
 
+/* Wi-Fi transport (Rust-owned TCP/UDP discovery + handshake). Event codes:
+ * 0 status(text), 1 connected(address), 2 disconnected, 3 notFound,
+ * 4 passwordRejected, 5 losesTablet(local IPv4 text). */
+typedef struct InkWifiTransport InkWifiTransport;
+typedef void (*InkWifiEventCb)(void* ctx, int event, const char* text);
+typedef void (*InkWifiDataCb)(void* ctx, const uint8_t* data, size_t len);
+typedef uint32_t (*InkWifiAddressesCb)(void* ctx, int kind, uint32_t* out, size_t cap);
+InkWifiTransport* ink_wifi_new(void* ctx, InkWifiEventCb event_cb,
+                               InkWifiDataCb data_cb, InkWifiAddressesCb addresses_cb);
+void ink_wifi_free(InkWifiTransport* handle);
+/* known_ipv4 == 0 means no known address. raw_data_path reflects onRawData. */
+void ink_wifi_start(InkWifiTransport* handle, uint16_t port, const char* password,
+                    uint32_t known_ipv4, uint64_t link_timeout_ms, bool raw_data_path);
+void ink_wifi_stop(InkWifiTransport* handle);
+
 /* Wi-Fi handshake v2 HMAC helpers (nonce size 16, MAC size 32). */
 int ink_pc_proof(const char* password, const uint8_t* tablet_nonce,
                  const uint8_t* pc_nonce, uint8_t* out_mac);

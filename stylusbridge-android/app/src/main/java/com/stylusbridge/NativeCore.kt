@@ -26,6 +26,8 @@ object NativeCore {
         false
     }
 
+    val nativeAvailable: Boolean get() = loaded
+
     private class FallbackState {
         val ring = PacketRingBuffer(PacketRingBuffer.DEFAULT_CAPACITY)
         val sink: PacketSink
@@ -103,6 +105,23 @@ object NativeCore {
         if (loaded) nativeClear(handle) else fallbackQueues[handle]?.ring?.clear()
     }
 
+    fun transportStartFd(ringHandle: Long, fd: Int, linkTimeoutMs: Long): Long =
+        if (loaded) nativeTransportStartFd(ringHandle, fd, linkTimeoutMs) else 0
+
+    fun transportStartStream(ringHandle: Long, stream: OutputStream): Long =
+        if (loaded) nativeTransportStartStream(ringHandle, stream) else 0
+
+    fun transportWaitClosed(handle: Long, timeoutMs: Long): Boolean =
+        if (!loaded || handle == 0L) true else nativeTransportWaitClosed(handle, timeoutMs)
+
+    fun transportStop(handle: Long) {
+        if (loaded) nativeTransportStop(handle)
+    }
+
+    fun transportDestroy(handle: Long) {
+        if (loaded) nativeTransportDestroy(handle)
+    }
+
     // --- JNI declarations (resolved from libstylusbridge_core.so) ---
     private external fun nativeCreate(): Long
     private external fun nativeDestroy(handle: Long)
@@ -112,4 +131,9 @@ object NativeCore {
     private external fun nativeDrain(handle: Long, dst: ByteArray, timeoutMs: Long): Int
     private external fun nativeIsEmpty(handle: Long): Boolean
     private external fun nativeClear(handle: Long)
+    private external fun nativeTransportStartFd(ringHandle: Long, fd: Int, linkTimeoutMs: Long): Long
+    private external fun nativeTransportStartStream(ringHandle: Long, stream: OutputStream): Long
+    private external fun nativeTransportWaitClosed(handle: Long, timeoutMs: Long): Boolean
+    private external fun nativeTransportStop(handle: Long)
+    private external fun nativeTransportDestroy(handle: Long)
 }

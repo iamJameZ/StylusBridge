@@ -22,7 +22,9 @@ pub mod geometry;
 pub mod pressure;
 pub mod ring;
 pub mod stylus;
+pub mod transport;
 pub mod uinput;
+pub mod wifi;
 pub mod wire;
 
 // JNI bindings live in `android::jni_bindings` (gated on target_os = "android").
