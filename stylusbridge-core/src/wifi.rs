@@ -189,13 +189,12 @@ mod sys {
             value: *const c_void,
             len: u32,
         ) -> c_int;
-        pub fn __errno_location() -> *mut c_int;
     }
 }
 
 #[cfg(unix)]
 fn errno() -> c_int {
-    unsafe { *sys::__errno_location() }
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
 
 #[cfg(unix)]

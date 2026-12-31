@@ -113,12 +113,11 @@ extern "C" {
     fn close(fd: c_int) -> c_int;
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
-    fn __errno_location() -> *mut c_int;
 }
 
 #[inline]
 fn last_os_error() -> String {
-    let code = unsafe { *__errno_location() };
+    let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
     format!("OS error {code}")
 }
 

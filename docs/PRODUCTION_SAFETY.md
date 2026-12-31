@@ -118,6 +118,18 @@ This document records the critical bug classes found during the Rust-core integr
 
 **Tests that catch it:** `cargo check --target x86_64-linux-android`; device/emulator JUnit tests with `NativeCoreTest`.
 
+## 10. Android bionic symbol compatibility (native library load)
+
+**Bug found:** `libstylusbridge_core.so` built and passed `cargo check`, but Android failed to load it with `dlopen failed: cannot locate symbol "__errno_location"` because `__errno_location` is a glibc symbol; bionic provides `__errno`. `NativeCore` caught `UnsatisfiedLinkError` silently and the app ran the Kotlin fallback. See `docs/INCIDENTS.md` for the full timeline.
+
+**Avoid:**
+- Prefer `std::io::Error::last_os_error()` over raw libc errno externs; if a platform symbol is needed, verify its name in bionic, not just host glibc.
+- After cross-compiling, check the shared library's undefined symbols (`llvm-readelf -Ws ... | grep ' UND '`); any non-`@LIBC` symbol or glibc-only name is a load-time failure waiting on device.
+- Do not rely on `cargo check` or host JVM tests for `cfg(target_os = "android")` JNI code; run an install-and-launch smoke test on a device/emulator.
+- Surface `System.loadLibrary` failures with a log message instead of silently falling back, so the Kotlin fallback cannot mask a broken native build.
+
+**Tests that catch it:** bionic undefined-symbol inspection, on-device `adb logcat` check for `dlopen failed.*stylusbridge`, and verifying the `stylusbridge-transport` native thread appears.
+
 ## Testing methods
 
 Run all of these before landing hot-path changes:
@@ -148,6 +160,11 @@ JAVA_HOME=/usr/lib/jvm/java-17-temurin-jdk ./gradlew test
 RUSTFLAGS="-Zsanitizer=thread" cargo +nightly test      # Rust TSan (nightly)
 cmake -B build-asan -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -g" \
       -DBUILD_TESTING=ON && cmake --build build-asan -j && ctest --test-dir build-asan
+
+# Android native library bionic symbol check (after release cross-build)
+llvm-readelf -Ws target/aarch64-linux-android/release/libstylusbridge_core.so \
+    | grep ' UND '
+# Every undefined symbol should come from bionic @LIBC, not glibc-only names.
 ```
 
 Manual/device checks for JNI and native resources:
@@ -164,4 +181,5 @@ Manual/device checks for JNI and native resources:
 - [ ] Cross-language protocol/math changes include shared golden fixtures regenerated from an oracle.
 - [ ] Hot-path code does not allocate per sample/event; fallback path remains functional.
 - [ ] JNI array accesses validate bounds; Android target still compiles.
+- [ ] Android `.so` undefined symbols are checked against bionic and the APK was smoke-tested on a device/emulator.
 - [ ] `cargo test`, CTest, and `./gradlew test` pass.

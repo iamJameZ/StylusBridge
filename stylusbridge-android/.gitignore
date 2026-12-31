@@ -13,6 +13,7 @@
 .DS_Store
 /build
 /captures
+/app/src/main/jniLibs
 .externalNativeBuild
 .cxx
 local.properties
