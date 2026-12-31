@@ -8,7 +8,7 @@
 
 | Work package | State | Delivered |
 |---|---|---|
-| WP0 — Baseline & golden vectors | Partial | Full source imported from InkBridge 1.1.1 (clean, no build artifacts); existing QtTest/JUnit suites preserved |
+| WP0 — Baseline & golden vectors | Partial | Shared fixtures in `stylusbridge-core/tests/fixtures/` loaded by Rust/C++/Kotlin golden tests; Rust bench harness + `docs/PERFORMANCE_BASELINE.md`; device strace/Perfetto capture pending |
 | WP1 — `wire` + `crypto` | **Done** | `stylusbridge-core/src/{wire,crypto}.rs`, pure-Rust SHA-256/HMAC-SHA256, unit tests |
 | WP2 — desktop hot path + C ABI | **Done** | `pressure`, `geometry`, `stylus`, `uinput`, `ffi`, `inkbridge.h`; CMake `USE_RUST_CORE` option; all 3 transports feed `ink_stylus_feed`; legacy C++ path kept behind `USE_RUST_CORE=OFF` |
 | WP3 — Android native ring + JNI | **Done** | `android.rs` JNI, `NativeCore.kt`, `NativeQueue.kt`, `PacketSink.kt`; `TouchListener` batches historical samples in one native call; JVM fallback keeps unit tests runnable |

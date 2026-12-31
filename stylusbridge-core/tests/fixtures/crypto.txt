@@ -1,0 +1,8 @@
+# StylusBridge Wi-Fi handshake v2 / discovery golden vectors
+password test-pass-2345
+tablet_nonce 000102030405060708090a0b0c0d0e0f
+pc_nonce 101112131415161718191a1b1c1d1e1f
+pc_proof adac3af7e7f56c42af81a05cc16d48f469f41589b86abcd88a6ebc038d0d71d4
+tablet_proof 910becd04e3e06d5817f8f2d315fb9fde6af699f039f51e9bf18673c4e28b8de
+discovery_question 494e4b4202510102030405060708
+discovery_answer 494e4b4202410102030405060708

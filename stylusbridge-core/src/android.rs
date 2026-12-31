@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use crate::ring::DefaultRing;
+#[cfg_attr(not(any(test, target_os = "android")), allow(unused_imports))]
 use crate::wire::{PenPacket, PACKET_SIZE};
 
 const DEGREES: f32 = 180.0 / std::f32::consts::PI;

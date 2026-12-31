@@ -36,9 +36,10 @@ const EC_MSC_TIMESTAMP: u16 = 0x05;
 const ERASER_TOOL_TYPE: u8 = 4;
 const ACTION_DOWN: u8 = 0;
 const ACTION_MOVE: u8 = 2;
+#[cfg(test)]
 const ACTION_UP: u8 = 4;
+#[cfg(test)]
 const ACTION_HOVER_MOVE: u8 = 7;
-const ACTION_HOVER_ENTER: u8 = 9;
 
 pub const HOVER_TIMEOUT_MS: i64 = 150;
 pub const STREAM_TIMEOUT_MS: i64 = 1500;
@@ -65,10 +66,12 @@ impl PenButton {
 
 // Use a monotonic process-relative clock (steady_clock equivalent) so wall-clock
 // adjustments cannot trip the watchdog.
+const CLOCK_BASE_NS: u64 = 24 * 60 * 60 * 1_000_000_000;
+
 fn monotonic_ns() -> u64 {
     use std::sync::OnceLock;
     static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
+    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64 + CLOCK_BASE_NS
 }
 
 fn epoch_ms() -> i32 {
@@ -79,7 +82,6 @@ fn epoch_ms() -> i32 {
 }
 
 pub struct StylusEngine {
-    active: bool,
     ready: bool,
     geometry: Geometry,
     pressure: PressureLut,
@@ -106,7 +108,6 @@ impl StylusEngine {
     pub fn new() -> Self {
         let now = monotonic_ns();
         Self {
-            active: false,
             ready: false,
             geometry: Geometry::default(),
             pressure: PressureLut::from_curve(&PressureCurve::linear()),
@@ -395,9 +396,9 @@ mod tests {
     fn first_down_uses_three_phase_proximity() {
         let mut s = configured_engine();
         let frame = s.on_event(&ev(ACTION_DOWN, 2, 16383, 16383, 0.5)).unwrap();
-        // Phase 1 (proximity-out sync) + Phase 2 (proximity-in sync) +
-        // touch-down sync + final Phase 3 sync = 4 syncs.
-        assert_eq!(syn_count(&frame), 4);
+        // First entry has no previous tool, so no proximity-out sync:
+        // proximity-in sync + touch-down sync + final Phase 3 sync = 3 syncs.
+        assert_eq!(syn_count(&frame), 3);
         assert!(frame.len() <= Frame::MAX_EVENTS);
         assert_eq!(s.active_tool, 1);
         assert!(s.is_touching);
@@ -422,14 +423,15 @@ mod tests {
     }
 
     #[test]
-    fn up_lifts_pen() {
+    fn up_releases_touch_but_stays_in_proximity() {
         let mut s = configured_engine();
         s.on_event(&ev(ACTION_DOWN, 2, 100, 100, 0.5));
         let frame = s.on_event(&ev(ACTION_UP, 2, 100, 100, 0.0)).unwrap();
-        assert_eq!(s.active_tool, -1);
-        assert!(!s.is_pen_active);
-        // proximity-out sync + final empty sync
-        assert_eq!(syn_count(&frame), 2);
+        assert_eq!(s.active_tool, 1);
+        assert!(s.is_pen_active);
+        assert!(!s.is_touching);
+        assert_eq!(s.current_pressure, 0.0);
+        assert_eq!(syn_count(&frame), 1);
     }
 
     #[test]

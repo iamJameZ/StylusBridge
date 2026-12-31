@@ -109,7 +109,7 @@ const UI_SET_MSCBIT: c_ulong = iow(b'U' as u64, 104, size_of::<c_int>() as u64);
 const UI_SET_PROPBIT: c_ulong = iow(b'U' as u64, 110, size_of::<c_int>() as u64);
 
 extern "C" {
-    fn open(path: *const c_char, flags: c_int) -> c_int;
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn close(fd: c_int) -> c_int;
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
@@ -345,7 +345,7 @@ mod tests {
     #[test]
     fn frame_composition() {
         let mut frame = Frame::new();
-        frame.push(EV_ABS, ABS_X, 1234);
+        frame.push(EV_ABS, ABS_X as u16, 1234);
         frame.push(EV_SYN, 0, 0);
         assert_eq!(frame.len(), 2);
         assert_eq!(frame.as_slice()[0].code, ABS_X as u16);

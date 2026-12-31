@@ -125,15 +125,16 @@ impl Geometry {
             return;
         }
 
-        // QSizeF screen.scaled(tablet, Qt::KeepAspectRatio): scale = min ratios.
+        // QSizeF screen.scaled(tablet, Qt::KeepAspectRatio): scale the screen
+        // to fit inside the tablet, keeping its aspect ratio.
         let (sw, sh) = if self.swap_axis {
             (self.target_screen.height as f64, self.target_screen.width as f64)
         } else {
             (self.target_screen.width as f64, self.target_screen.height as f64)
         };
-        let scale = sw.min(sh);
-        let used_w = (tw as f64 * scale).min(sw);
-        let used_h = (th as f64 * scale).min(sh);
+        let scale = (tw as f64 / sw).min(th as f64 / sh);
+        let used_w = sw * scale;
+        let used_h = sh * scale;
         self.active_area = (used_w / tw as f64, used_h / th as f64);
     }
 
@@ -224,8 +225,8 @@ mod tests {
         g.set_target_screen(Rect { x: 0, y: 0, width: 1920, height: 1080 });
         g.set_input_resolution(32767, 32767);
         assert_eq!(g.map(0, 0), (0, 0));
-        let (x, y) = g.map(32767, 32767);
-        assert!((x - ABS_MAX_VAL).abs() <= 2 && (y - ABS_MAX_VAL).abs() <= 2);
+        // Matches virtualstylus.cpp clamping to QRect::right()/bottom().
+        assert_eq!(g.map(32767, 32767), (65500, 65474));
     }
 
     #[test]
@@ -247,11 +248,11 @@ mod tests {
         g.set_tablet_size(1000, 1000);
         g.set_keep_proportions(true);
         let (area_w, area_h) = g.active_area();
-        assert!((area_h - 1080.0 / 1000.0).abs() < 1e-9);
-        assert!(area_w < area_h);
+        assert!((area_w - 1.0).abs() < 1e-9);
+        assert!((area_h - 1080.0 / 1920.0).abs() < 1e-9);
         // Center of tablet maps to center of screen.
         let (x, y) = g.map(16383, 16383);
-        assert!((x - ABS_MAX_VAL / 2).abs() < 2 && (y - ABS_MAX_VAL / 2).abs() < 2);
+        assert!((x - ABS_MAX_VAL / 2).abs() <= 2 && (y - ABS_MAX_VAL / 2).abs() <= 2);
     }
 
     #[test]

@@ -19,7 +19,7 @@ pub struct InkStylus {
 
 impl InkStylus {
     fn new() -> Self {
-        let mut engine = StylusEngine::new();
+        let engine = StylusEngine::new();
         engine.start_watchdog();
         Self {
             engine,
@@ -158,7 +158,8 @@ pub unsafe extern "C" fn ink_stylus_note_stream_alive(handle: *mut InkStylus) {
 pub unsafe extern "C" fn ink_stylus_release_pen(handle: *mut InkStylus) {
     if !handle.is_null() {
         let s = &mut *handle;
-        let _ = s.flush(s.engine.release_pen());
+        let frame = s.engine.release_pen();
+        let _ = s.flush(frame);
     }
 }
 
@@ -166,7 +167,8 @@ pub unsafe extern "C" fn ink_stylus_release_pen(handle: *mut InkStylus) {
 pub unsafe extern "C" fn ink_stylus_watchdog_tick(handle: *mut InkStylus) {
     if !handle.is_null() {
         let s = &mut *handle;
-        let _ = s.flush(s.engine.watchdog_tick());
+        let frame = s.engine.watchdog_tick();
+        let _ = s.flush(frame);
     }
 }
 

@@ -12,7 +12,12 @@ add_executable(test_wificlient test_wificlient.cpp
 
 add_executable(test_pressurecurve test_pressurecurve.cpp ../pressuretranslator.cpp)
 
-foreach(name test_pressurecurve test_packetdecoder test_virtualstylus test_wificlient)
+add_executable(test_golden test_golden.cpp
+    ../wificlient.cpp ../wificlient.h ../packetdecoder.cpp ../pressuretranslator.cpp)
+target_compile_definitions(test_golden PRIVATE
+    GOLDEN_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/../stylusbridge-core/tests/fixtures")
+
+foreach(name test_pressurecurve test_packetdecoder test_virtualstylus test_wificlient test_golden)
     target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR})
     target_link_libraries(${name} PRIVATE ${QT_LIBS} Qt${QT_MAJOR}::Test)
     add_test(NAME ${name} COMMAND ${name})

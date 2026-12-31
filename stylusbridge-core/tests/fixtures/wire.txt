@@ -1,0 +1,10 @@
+# StylusBridge wire golden vectors (22-byte little-endian PenPacket)
+# packet <tool_type> <action> <x> <y> <pressure> <tilt_x> <tilt_y> <hex>
+packet 2 2 1234 5678 2048 -30 45 0202d20400002e16000000080000e2ffffff2d000000
+packet 2 0 0 0 0 0 0 02000000000000000000000000000000000000000000
+packet 4 4 32767 32767 4096 -90 90 0404ff7f0000ff7f000000100000a6ffffff5a000000
+packet 1 35 200 -300 4096 -60 -60 0123c8000000d4feffff00100000c4ffffffc4ffffff
+# heartbeat <hex>
+heartbeat 7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f
+# tablet <width> <height> <hex>
+tablet 2560 1600 6440000a000040060000000000000000000000000000

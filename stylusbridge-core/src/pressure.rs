@@ -219,7 +219,10 @@ mod tests {
 
     #[test]
     fn presets_and_linear() {
-        assert_eq!(PressureCurve::linear().evaluate(0.5), 0.5);
+        for i in 0..=100 {
+            let x = i as f64 / 100.0;
+            assert!((PressureCurve::linear().evaluate(x) - x).abs() < 1e-9);
+        }
         assert!(PressureCurve::soft().evaluate(0.25) > 0.25);
         assert!(PressureCurve::firm().evaluate(0.4) < 0.4);
         assert_eq!(PressureCurve::from_sliders(50, 0), PressureCurve::linear());

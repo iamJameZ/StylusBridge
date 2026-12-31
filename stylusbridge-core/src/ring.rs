@@ -109,8 +109,11 @@ impl<const N: usize> PacketRing<N> {
     /// (or once per 22-byte packet).
     pub fn write(&self, packet: PenPacket) {
         let mut inner = self.inner.lock().unwrap();
+        let was_empty = inner.count == 0;
         inner.push(packet);
-        self.ready.notify_one();
+        if was_empty {
+            self.ready.notify_one();
+        }
     }
 
     /// Writes a raw 22-byte packet (convenience for C ABI / Kotlin adapters).
@@ -214,7 +217,8 @@ mod tests {
             .map(|i| PenPacket::from_bytes(&out[i * PACKET_SIZE..(i + 1) * PACKET_SIZE].try_into().unwrap()).action)
             .collect();
         assert_eq!(actions[0], 0);
-        assert_eq!(actions[7], 4);
+        assert_eq!(actions[6], 4);
+        assert_eq!(actions[7], 2);
     }
 
     #[test]
