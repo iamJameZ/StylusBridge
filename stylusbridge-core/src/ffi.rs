@@ -3,32 +3,27 @@
 
 use std::ffi::{c_char, c_int};
 use std::ptr;
+use std::sync::{Mutex, MutexGuard};
 
 use crate::crypto::{pc_proof, tablet_proof, MAC_SIZE, NONCE_SIZE};
 use crate::geometry::Rect;
 use crate::pressure::{Point, PressureCurve, POINT_COUNT};
 use crate::stylus::{PenButton, StylusEngine};
-use crate::uinput::UinputWriter;
+use crate::uinput::{Frame, UinputWriter};
 use crate::wire::{Decoded, PacketDecoder};
 
-pub struct InkStylus {
+struct Inner {
     engine: StylusEngine,
     writer: UinputWriter,
     decoder: PacketDecoder,
 }
 
-impl InkStylus {
-    fn new() -> Self {
-        let engine = StylusEngine::new();
-        engine.start_watchdog();
-        Self {
-            engine,
-            writer: UinputWriter::new(),
-            decoder: PacketDecoder::new(),
-        }
-    }
+pub struct InkStylus {
+    inner: Mutex<Inner>,
+}
 
-    fn flush(&self, frame: Option<crate::uinput::Frame>) -> c_int {
+impl Inner {
+    fn flush(&self, frame: Option<Frame>) -> c_int {
         let Some(frame) = frame else {
             return 0;
         };
@@ -37,6 +32,30 @@ impl InkStylus {
             Err(_) => -1,
         }
     }
+}
+
+impl InkStylus {
+    fn new() -> Self {
+        let engine = StylusEngine::new();
+        engine.start_watchdog();
+        Self {
+            inner: Mutex::new(Inner {
+                engine,
+                writer: UinputWriter::new(),
+                decoder: PacketDecoder::new(),
+            }),
+        }
+    }
+}
+
+unsafe fn with_inner<R>(handle: *mut InkStylus, f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
+    if handle.is_null() {
+        return None;
+    }
+    let stylus = &*handle;
+    let mut guard: MutexGuard<'_, Inner> =
+        stylus.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Some(f(&mut guard))
 }
 
 fn copy_error(err: Result<(), String>, buf: *mut c_char, len: usize) -> c_int {
@@ -78,28 +97,29 @@ pub unsafe extern "C" fn ink_stylus_init_uinput(
     if handle.is_null() {
         return -1;
     }
-    let s = &mut *handle;
     let name = if name.is_null() {
         "pen-emu".to_string()
     } else {
         std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned()
     };
-    let res = s.writer.init(&name);
-    let code = copy_error(res, err_buf, err_len);
-    if code == 0 {
-        s.engine.set_ready(true);
-    }
-    code
+    with_inner(handle, |inner| {
+        let res = inner.writer.init(&name);
+        let code = copy_error(res, err_buf, err_len);
+        if code == 0 {
+            inner.engine.set_ready(true);
+        }
+        code
+    })
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ink_stylus_destroy_uinput(handle: *mut InkStylus) {
-    if !handle.is_null() {
-        let s = &mut *handle;
-        s.writer.destroy();
-        s.engine.set_ready(false);
-        s.engine.release_pen();
-    }
+    let _ = with_inner(handle, |inner| {
+        inner.writer.destroy();
+        inner.engine.set_ready(false);
+        let _ = inner.engine.release_pen();
+    });
 }
 
 /// Decodes all bytes in `data` and emits exactly one `/dev/uinput` write per
@@ -111,65 +131,66 @@ pub unsafe extern "C" fn ink_stylus_feed(
     data: *const u8,
     len: usize,
 ) -> c_int {
-    if handle.is_null() || data.is_null() || len == 0 {
+    if data.is_null() || len == 0 {
         return 0;
     }
-    let InkStylus {
-        engine,
-        writer,
-        decoder,
-    } = &mut *handle;
     let bytes = std::slice::from_raw_parts(data, len);
-    let mut result: c_int = 0;
-    let mut write_error = false;
+    with_inner(handle, |inner| {
+        let Inner {
+            engine,
+            writer,
+            decoder,
+        } = inner;
+        let mut result: c_int = 0;
+        let mut write_error = false;
 
-    decoder.feed(bytes, |decoded| match decoded {
-        Decoded::Heartbeat => engine.note_stream_alive(),
-        Decoded::TabletSize { width, height } => {
-            if engine.set_tablet_size(width, height) {
-                result |= 2;
-            }
-        }
-        Decoded::Event(event) => {
-            if let Some(frame) = engine.on_event(&event) {
-                if writer.write_frame(frame.as_slice()).is_err() {
-                    write_error = true;
+        decoder.feed(bytes, |decoded| match decoded {
+            Decoded::Heartbeat => engine.note_stream_alive(),
+            Decoded::TabletSize { width, height } => {
+                if engine.set_tablet_size(width, height) {
+                    result |= 2;
                 }
             }
-            result |= 1;
-        }
-    });
+            Decoded::Event(event) => {
+                if let Some(frame) = engine.on_event(&event) {
+                    if writer.write_frame(frame.as_slice()).is_err() {
+                        write_error = true;
+                    }
+                }
+                result |= 1;
+            }
+        });
 
-    if write_error {
-        -1
-    } else {
-        result
-    }
+        if write_error {
+            -1
+        } else {
+            result
+        }
+    })
+    .unwrap_or(0)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ink_stylus_note_stream_alive(handle: *mut InkStylus) {
-    if !handle.is_null() {
-        (*handle).engine.note_stream_alive();
-    }
+    let _ = with_inner(handle, |inner| {
+        inner.engine.note_stream_alive();
+    });
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ink_stylus_release_pen(handle: *mut InkStylus) {
-    if !handle.is_null() {
-        let s = &mut *handle;
-        let frame = s.engine.release_pen();
-        let _ = s.flush(frame);
-    }
+    let _ = with_inner(handle, |inner| {
+        let frame = inner.engine.release_pen();
+        let _ = inner.flush(frame);
+    });
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ink_stylus_watchdog_tick(handle: *mut InkStylus) {
-    if !handle.is_null() {
-        let s = &mut *handle;
-        let frame = s.engine.watchdog_tick();
-        let _ = s.flush(frame);
-    }
+    let _ = with_inner(handle, |inner| {
+        let frame = inner.engine.watchdog_tick();
+        let _ = inner.flush(frame);
+    });
 }
 
 #[no_mangle]
@@ -180,9 +201,9 @@ pub unsafe extern "C" fn ink_stylus_set_target_screen(
     w: i32,
     h: i32,
 ) {
-    if !handle.is_null() {
-        (*handle).engine.set_target_screen(Rect { x, y, width: w, height: h });
-    }
+    let _ = with_inner(handle, |inner| {
+        inner.engine.set_target_screen(Rect { x, y, width: w, height: h });
+    });
 }
 
 #[no_mangle]
@@ -193,16 +214,16 @@ pub unsafe extern "C" fn ink_stylus_set_total_geometry(
     w: i32,
     h: i32,
 ) {
-    if !handle.is_null() {
-        (*handle).engine.set_total_desktop(Rect { x, y, width: w, height: h });
-    }
+    let _ = with_inner(handle, |inner| {
+        inner.engine.set_total_desktop(Rect { x, y, width: w, height: h });
+    });
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ink_stylus_set_input_resolution(handle: *mut InkStylus, w: i32, h: i32) {
-    if !handle.is_null() {
-        (*handle).engine.set_input_resolution(w, h);
-    }
+    let _ = with_inner(handle, |inner| {
+        inner.engine.set_input_resolution(w, h);
+    });
 }
 
 /// Returns 1 if the size is new (and `tabletSizeChanged` should be emitted).
@@ -212,10 +233,7 @@ pub unsafe extern "C" fn ink_stylus_set_tablet_size(
     w: i32,
     h: i32,
 ) -> c_int {
-    if handle.is_null() {
-        return 0;
-    }
-    i32::from((*handle).engine.set_tablet_size(w, h))
+    with_inner(handle, |inner| i32::from(inner.engine.set_tablet_size(w, h))).unwrap_or(0)
 }
 
 #[no_mangle]
@@ -224,10 +242,7 @@ pub unsafe extern "C" fn ink_stylus_tablet_size(
     w: *mut i32,
     h: *mut i32,
 ) -> bool {
-    if handle.is_null() {
-        return false;
-    }
-    match (*handle).engine.tablet_size() {
+    with_inner(handle, |inner| match inner.engine.tablet_size() {
         Some((tw, th)) => {
             if !w.is_null() {
                 *w = tw;
@@ -238,28 +253,29 @@ pub unsafe extern "C" fn ink_stylus_tablet_size(
             true
         }
         None => false,
-    }
+    })
+    .unwrap_or(false)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ink_stylus_set_swap_axis(handle: *mut InkStylus, swap: bool) {
-    if !handle.is_null() {
-        (*handle).engine.set_swap_axis(swap);
-    }
+    let _ = with_inner(handle, |inner| {
+        inner.engine.set_swap_axis(swap);
+    });
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ink_stylus_set_keep_proportions(handle: *mut InkStylus, keep: bool) {
-    if !handle.is_null() {
-        (*handle).engine.set_keep_proportions(keep);
-    }
+    let _ = with_inner(handle, |inner| {
+        inner.engine.set_keep_proportions(keep);
+    });
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ink_stylus_set_pen_button(handle: *mut InkStylus, function: c_int) {
-    if !handle.is_null() {
-        (*handle).engine.set_pen_button(PenButton::from_i32(function));
-    }
+    let _ = with_inner(handle, |inner| {
+        inner.engine.set_pen_button(PenButton::from_i32(function));
+    });
 }
 
 /// `points` is 4 pairs of (x, y) doubles, matching `PressureCurve`.
@@ -269,7 +285,7 @@ pub unsafe extern "C" fn ink_stylus_set_pressure_curve(
     points: *const f64,
     count: usize,
 ) {
-    if handle.is_null() || points.is_null() || count != POINT_COUNT * 2 {
+    if points.is_null() || count != POINT_COUNT * 2 {
         return;
     }
     let vals = std::slice::from_raw_parts(points, POINT_COUNT * 2);
@@ -277,23 +293,21 @@ pub unsafe extern "C" fn ink_stylus_set_pressure_curve(
         x: vals[i * 2],
         y: vals[i * 2 + 1],
     }));
-    (*handle).engine.set_pressure_curve(curve);
+    let _ = with_inner(handle, |inner| {
+        inner.engine.set_pressure_curve(curve);
+    });
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ink_stylus_current_pressure(handle: *mut InkStylus) -> f32 {
-    if handle.is_null() {
-        0.0
-    } else {
-        (*handle).engine.current_pressure()
-    }
+    with_inner(handle, |inner| inner.engine.current_pressure()).unwrap_or(0.0)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ink_stylus_reset_decoder(handle: *mut InkStylus) {
-    if !handle.is_null() {
-        (*handle).decoder.reset();
-    }
+    let _ = with_inner(handle, |inner| {
+        inner.decoder.reset();
+    });
 }
 
 /// Wi-Fi handshake v2 helpers for parity tests with Qt's HMAC implementation.
@@ -347,3 +361,48 @@ pub unsafe extern "C" fn ink_version_string() -> *const c_char {
     b"0.1.0\0".as_ptr() as *const c_char
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::PenPacket;
+
+    #[test]
+    fn concurrent_ffi_calls_are_serialized() {
+        let handle = ink_stylus_new();
+        let addr = handle as usize;
+        let packet = PenPacket {
+            tool_type: 2,
+            action: 2,
+            x: 100,
+            y: 200,
+            pressure: 2048,
+            tilt_x: 10,
+            tilt_y: -10,
+        }
+        .to_bytes();
+
+        let mut threads = Vec::new();
+        for t in 0..4i32 {
+            let packet = packet;
+            threads.push(std::thread::spawn(move || {
+                let h = addr as *mut InkStylus;
+                for i in 0..2000i32 {
+                    unsafe {
+                        match (t + i) % 4 {
+                            0 => {
+                                ink_stylus_feed(h, packet.as_ptr(), packet.len());
+                            }
+                            1 => ink_stylus_watchdog_tick(h),
+                            2 => ink_stylus_set_keep_proportions(h, i % 2 == 0),
+                            _ => ink_stylus_note_stream_alive(h),
+                        }
+                    }
+                }
+            }));
+        }
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        unsafe { ink_stylus_free(handle) };
+    }
+}

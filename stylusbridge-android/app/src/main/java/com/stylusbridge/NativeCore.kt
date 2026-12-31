@@ -26,14 +26,26 @@ object NativeCore {
         false
     }
 
-    private val fallbackQueues = ConcurrentHashMap<Long, PacketRingBuffer>()
+    private class FallbackState {
+        val ring = PacketRingBuffer(PacketRingBuffer.DEFAULT_CAPACITY)
+        val sink: PacketSink
+
+        init {
+            sink = OutputStreamPacketSink(object : OutputStream() {
+                override fun write(b: ByteArray, off: Int, len: Int) = ring.write(b, off, len)
+                override fun write(b: Int) { /* unused */ }
+            })
+        }
+    }
+
+    private val fallbackQueues = ConcurrentHashMap<Long, FallbackState>()
     private val nextHandle = AtomicLong(1)
 
     fun create(): Long =
         if (loaded) nativeCreate()
         else {
             val h = nextHandle.getAndIncrement()
-            fallbackQueues[h] = PacketRingBuffer(PacketRingBuffer.DEFAULT_CAPACITY)
+            fallbackQueues[h] = FallbackState()
             h
         }
 
@@ -47,7 +59,7 @@ object NativeCore {
             nativeOnMotionEvent(handle, width, height, samples, count)
             return
         }
-        fallbackSink(handle)?.onSamples(width, height, samples, count)
+        fallbackQueues[handle]?.sink?.onSamples(width, height, samples, count)
     }
 
     fun writePacket(handle: Long, toolType: Int, action: Int, x: Int, y: Int) {
@@ -55,29 +67,29 @@ object NativeCore {
             nativeWritePacket(handle, toolType, action, x, y)
             return
         }
-        val queue = fallbackQueues[handle] ?: return
+        val state = fallbackQueues[handle] ?: return
         val buf = ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(toolType.toByte()).put(action.toByte()).putInt(x).putInt(y)
         buf.putInt(0).putInt(0).putInt(0)
-        queue.write(buf.array(), 0, 22)
+        state.ring.write(buf.array(), 0, 22)
     }
 
     fun writeBytes(handle: Long, data: ByteArray, off: Int, len: Int): Boolean {
         if (loaded) return nativeWriteBytes(handle, data, off, len)
-        val queue = fallbackQueues[handle] ?: return false
-        queue.write(data, off, len)
+        val state = fallbackQueues[handle] ?: return false
+        state.ring.write(data, off, len)
         return true
     }
 
     /** Waits up to [timeoutMs] for packets, filling [dst]; returns bytes written. */
     fun drain(handle: Long, dst: ByteArray, timeoutMs: Long): Int {
         if (loaded) return nativeDrain(handle, dst, timeoutMs)
-        val queue = fallbackQueues[handle] ?: return 0
+        val state = fallbackQueues[handle] ?: return 0
         var bytes = 0
-        val ok = queue.waitForDataAndDrain(object : OutputStream() {
+        val ok = state.ring.waitForDataAndDrain(object : OutputStream() {
             override fun write(b: ByteArray, off: Int, len: Int) {
-                bytes = len
-                System.arraycopy(b, off, dst, 0, minOf(len, dst.size))
+                bytes = minOf(len, dst.size)
+                System.arraycopy(b, off, dst, 0, bytes)
             }
             override fun write(b: Int) { /* unused */ }
         }, timeoutMs)
@@ -85,19 +97,10 @@ object NativeCore {
     }
 
     fun isEmpty(handle: Long): Boolean =
-        if (loaded) nativeIsEmpty(handle) else fallbackQueues[handle]?.isEmpty() ?: true
+        if (loaded) nativeIsEmpty(handle) else fallbackQueues[handle]?.ring?.isEmpty() ?: true
 
     fun clear(handle: Long) {
-        if (loaded) nativeClear(handle) else fallbackQueues[handle]?.clear()
-    }
-
-    private fun fallbackSink(handle: Long): PacketSink? {
-        val queue = fallbackQueues[handle] ?: return null
-        val output = object : OutputStream() {
-            override fun write(b: ByteArray, off: Int, len: Int) = queue.write(b, off, len)
-            override fun write(b: Int) { /* unused */ }
-        }
-        return OutputStreamPacketSink(output)
+        if (loaded) nativeClear(handle) else fallbackQueues[handle]?.ring?.clear()
     }
 
     // --- JNI declarations (resolved from libstylusbridge_core.so) ---

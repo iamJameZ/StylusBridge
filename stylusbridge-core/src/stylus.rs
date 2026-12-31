@@ -306,15 +306,15 @@ impl StylusEngine {
 
     /// Force-lift immediately (transport ended).
     pub fn release_pen(&mut self) -> Option<Frame> {
-        if !self.ready {
-            return None;
-        }
+        let ready = self.ready;
         let mut frame = Frame::new();
         let mut err = None;
         self.lift_pen_locked(&mut frame, &mut err);
-        frame.push(ET_MSC, EC_MSC_TIMESTAMP, epoch_ms());
-        frame.push(ET_SYNC, EC_SYNC_REPORT, 0);
-        Some(frame)
+        if !ready || frame.len() == 0 {
+            None
+        } else {
+            Some(frame)
+        }
     }
 
     fn watchdog_expired(&self) -> bool {
@@ -392,6 +392,15 @@ mod tests {
             .count()
     }
 
+    fn last_value(frame: &Frame, ev_type: u16, code: u16) -> Option<i32> {
+        frame
+            .as_slice()
+            .iter()
+            .rev()
+            .find(|e| e.ev_type == ev_type && e.code == code)
+            .map(|e| e.value)
+    }
+
     #[test]
     fn first_down_uses_three_phase_proximity() {
         let mut s = configured_engine();
@@ -441,6 +450,101 @@ mod tests {
         assert_eq!(syn_count(&frame), 2);
         assert!(!s.is_touching);
         assert_eq!(s.active_tool, 1);
+    }
+
+    #[test]
+    fn release_pen_lifts_immediately_and_matches_cpp_frame() {
+        let mut s = configured_engine();
+        assert!(s.release_pen().is_none());
+        s.on_event(&ev(ACTION_DOWN, 2, 100, 100, 0.5));
+        let frame = s.release_pen().unwrap();
+        assert_eq!(s.active_tool, -1);
+        assert!(!s.is_pen_active);
+        assert!(!s.is_touching);
+        assert_eq!(syn_count(&frame), 1);
+        assert!(!frame.as_slice().iter().any(|e| e.ev_type == ET_MSC));
+        assert_eq!(last_value(&frame, ET_KEY, EC_KEY_TOOL_PEN), Some(0));
+        assert!(s.release_pen().is_none());
+    }
+
+    #[test]
+    fn pen_button_modes_match_cpp() {
+        for (button, expected_key) in [
+            (PenButton::RightClick, EC_KEY_STYLUS_RIGHT),
+            (PenButton::MiddleClick, EC_KEY_STYLUS_MIDDLE),
+            (PenButton::Nothing, 0),
+        ] {
+            let mut s = configured_engine();
+            s.set_pen_button(button);
+            let frame = s.on_event(&ev(ACTION_HOVER_MOVE | BUTTON_FLAG, 2, 100, 100, 0.0)).unwrap();
+            assert_eq!(s.active_tool, 1, "{button:?}");
+            assert_eq!(s.click_key, expected_key, "{button:?}");
+            if expected_key != 0 {
+                assert_eq!(last_value(&frame, ET_KEY, expected_key), Some(1), "{button:?}");
+            }
+            let frame = s.on_event(&ev(ACTION_HOVER_MOVE, 2, 100, 100, 0.0)).unwrap();
+            assert_eq!(s.click_key, 0, "{button:?}");
+            if expected_key != 0 {
+                assert_eq!(last_value(&frame, ET_KEY, expected_key), Some(0), "{button:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn changing_pen_button_releases_the_old_button() {
+        let mut s = configured_engine();
+        s.on_event(&ev(ACTION_DOWN, 2, 100, 100, 0.5));
+        s.set_pen_button(PenButton::RightClick);
+        s.on_event(&ev(ACTION_MOVE | BUTTON_FLAG, 2, 100, 100, 0.5));
+        assert_eq!(s.click_key, EC_KEY_STYLUS_RIGHT);
+        s.set_pen_button(PenButton::MiddleClick);
+        let frame = s.on_event(&ev(ACTION_MOVE | BUTTON_FLAG, 2, 100, 100, 0.5)).unwrap();
+        assert_eq!(last_value(&frame, ET_KEY, EC_KEY_STYLUS_RIGHT), Some(0));
+        assert_eq!(last_value(&frame, ET_KEY, EC_KEY_STYLUS_MIDDLE), Some(1));
+        assert_eq!(s.click_key, EC_KEY_STYLUS_MIDDLE);
+    }
+
+    #[test]
+    fn eraser_pen_button_switches_tool_to_rubber() {
+        let mut s = configured_engine();
+        let frame = s.on_event(&ev(ACTION_HOVER_MOVE | BUTTON_FLAG, 2, 100, 100, 0.0)).unwrap();
+        assert_eq!(s.active_tool, 2);
+        assert_eq!(last_value(&frame, ET_KEY, EC_KEY_TOOL_RUBBER), Some(1));
+    }
+
+    #[test]
+    fn swap_axis_rotates_tilt_with_position() {
+        let mut s = configured_engine();
+        let down = s.on_event(&ev(ACTION_DOWN, 2, 0, 0, 0.5)).unwrap();
+        assert_eq!(last_value(&down, ET_ABSOLUTE, EC_ABSOLUTE_X), Some(0));
+        assert_eq!(last_value(&down, ET_ABSOLUTE, ABS_TILT_X), Some(10));
+        assert_eq!(last_value(&down, ET_ABSOLUTE, ABS_TILT_Y), Some(-20));
+
+        s.set_swap_axis(true);
+        let frame = s.on_event(&ev(ACTION_MOVE, 2, 0, 0, 0.5)).unwrap();
+        assert_eq!(last_value(&frame, ET_ABSOLUTE, EC_ABSOLUTE_X), Some(0));
+        assert!(last_value(&frame, ET_ABSOLUTE, EC_ABSOLUTE_Y).unwrap() > 65000);
+        assert_eq!(last_value(&frame, ET_ABSOLUTE, ABS_TILT_X), Some(-20));
+        assert_eq!(last_value(&frame, ET_ABSOLUTE, ABS_TILT_Y), Some(-10));
+    }
+
+    #[test]
+    fn touching_uses_stream_timeout_not_hover_timeout() {
+        let mut s = configured_engine();
+        s.start_watchdog();
+        s.on_event(&ev(ACTION_DOWN, 2, 100, 100, 0.5));
+        s.last_event_ns.store(
+            monotonic_ns().saturating_sub((HOVER_TIMEOUT_MS as u64 + 50) * 1_000_000),
+            Ordering::Relaxed,
+        );
+        assert!(s.watchdog_tick().is_none());
+        s.last_alive_ns.store(
+            monotonic_ns().saturating_sub((STREAM_TIMEOUT_MS as u64 + 50) * 1_000_000),
+            Ordering::Relaxed,
+        );
+        let frame = s.watchdog_tick().unwrap();
+        assert_eq!(s.active_tool, -1);
+        assert_eq!(syn_count(&frame), 1);
     }
 
     #[test]

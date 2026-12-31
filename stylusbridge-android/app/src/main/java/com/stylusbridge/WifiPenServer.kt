@@ -104,6 +104,7 @@ class WifiPenServer(
     private inner class Session(private val socket: Socket) {
         val queue = NativeQueue()
         val sink: PacketSink get() = queue.sink
+        private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
 
         fun send(data: ByteArray, offset: Int, length: Int) {
             NativeCore.writeBytes(queue.handle, data, offset, length)
@@ -115,6 +116,7 @@ class WifiPenServer(
         }
 
         fun close() {
+            if (!closed.compareAndSet(false, true)) return
             try { socket.close() } catch (_: IOException) {}
             NativeCore.destroy(queue.handle)
         }

@@ -162,19 +162,20 @@ Backend::Backend(QObject *parent)
 }
 
 Backend::~Backend() {
-    stopAutoConnect(); // Stop thread safely
+    stopAutoConnect(); // Stop USB capture thread
+    if (m_bluetoothServer) {
+        m_bluetoothServer->stopServer();
+    }
+    m_wifiThread.quit();
+    m_wifiThread.wait(); // Also deletes the client
+
 #ifdef USE_RUST_CORE
     m_rustWatchdogRunning = false;
     if (m_rustWatchdogThread.joinable()) m_rustWatchdogThread.join();
     ink_stylus_free(m_rustStylus);
     m_rustStylus = nullptr;
+    setAccessoryRustStylus(nullptr);
 #endif
-    if (m_bluetoothServer) {
-        m_bluetoothServer->stopServer();
-    }
-
-    m_wifiThread.quit();
-    m_wifiThread.wait(); // Also deletes the client
 
     delete m_stylus;
     delete m_displayTranslator;
@@ -592,7 +593,11 @@ void Backend::toggleBluetooth() {
         }
     } else {
         m_bluetoothServer->stopServer();
+#ifdef USE_RUST_CORE
+        ink_stylus_release_pen(m_rustStylus);
+#else
         m_stylus->releasePen();
+#endif
         updateStatus("Bluetooth Stopped", false);
     }
 

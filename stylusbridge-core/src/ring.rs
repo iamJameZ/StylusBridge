@@ -127,18 +127,24 @@ impl<const N: usize> PacketRing<N> {
     }
 
     /// Waits up to `timeout` for data, then drains everything queued into `out`.
-    /// Returns `false` if nothing arrived within the timeout (caller sends a
-    /// heartbeat). I/O happens *after* the lock is released.
-    pub fn wait_for_data_and_drain(&self, out: &mut [u8], timeout: Duration) -> bool {
+    /// Returns the number of bytes copied into `out`, or 0 on timeout.
+    pub fn wait_for_data_and_drain_count(&self, out: &mut [u8], timeout: Duration) -> usize {
         let mut inner = self.inner.lock().unwrap();
         if inner.count == 0 {
             let (guard, result) = self.ready.wait_timeout(inner, timeout).unwrap();
             inner = guard;
             if result.timed_out() && inner.count == 0 {
-                return false;
+                return 0;
             }
         }
-        inner.drain(out) > 0
+        inner.drain(out)
+    }
+
+    /// Waits up to `timeout` for data, then drains everything queued into `out`.
+    /// Returns `false` if nothing arrived within the timeout (caller sends a
+    /// heartbeat). I/O happens *after* the lock is released.
+    pub fn wait_for_data_and_drain(&self, out: &mut [u8], timeout: Duration) -> bool {
+        self.wait_for_data_and_drain_count(out, timeout) > 0
     }
 
     /// Non-blocking drain, for transports that poll their own sockets.
@@ -227,7 +233,7 @@ mod tests {
         let mut out = [0u8; 256 * PACKET_SIZE];
         assert!(!ring.wait_for_data_and_drain(&mut out, Duration::from_millis(5)));
         ring.write(move_packet(42));
-        assert!(ring.wait_for_data_and_drain(&mut out, Duration::from_millis(100)));
+        assert_eq!(ring.wait_for_data_and_drain_count(&mut out, Duration::from_millis(100)), PACKET_SIZE);
         let p = PenPacket::from_bytes(&out[..PACKET_SIZE].try_into().unwrap());
         assert_eq!(p.x, 42);
     }

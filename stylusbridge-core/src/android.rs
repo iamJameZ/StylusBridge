@@ -16,14 +16,21 @@ const COORD_MAX: i32 = 32767;
 const PRESSURE_MAX: i32 = 4096;
 const STRIDE: usize = 7;
 
+#[inline]
+fn kotlin_round(value: f32) -> i32 {
+    (value + 0.5).floor() as i32
+}
+
 /// Interleaved sample layout: `[toolType, action, x, y, pressure, tiltRad, orientationRad]`.
 #[inline]
 pub fn tilt_degrees(tilt_rad: f32, orientation_rad: f32) -> (i32, i32) {
-    let sin_tilt = tilt_rad.sin();
-    let cos_tilt = tilt_rad.cos();
-    let x = (-orientation_rad.sin() * sin_tilt).atan2(cos_tilt) * DEGREES;
-    let y = (orientation_rad.cos() * sin_tilt).atan2(cos_tilt) * DEGREES;
-    (x.round() as i32, y.round() as i32)
+    let sin_tilt = (tilt_rad as f64).sin() as f32;
+    let cos_tilt = (tilt_rad as f64).cos() as f32;
+    let sin_orientation = (orientation_rad as f64).sin() as f32;
+    let cos_orientation = (orientation_rad as f64).cos() as f32;
+    let x = ((-sin_orientation * sin_tilt) as f64).atan2(cos_tilt as f64) as f32 * DEGREES;
+    let y = ((cos_orientation * sin_tilt) as f64).atan2(cos_tilt as f64) as f32 * DEGREES;
+    (kotlin_round(x), kotlin_round(y))
 }
 
 #[inline]
@@ -98,8 +105,12 @@ impl NativeSession {
         self.ring.write_bytes(data)
     }
 
+    pub fn wait_for_data_and_drain_count(&self, out: &mut [u8], timeout: Duration) -> usize {
+        self.ring.wait_for_data_and_drain_count(out, timeout)
+    }
+
     pub fn wait_for_data_and_drain(&self, out: &mut [u8], timeout: Duration) -> bool {
-        self.ring.wait_for_data_and_drain(out, timeout)
+        self.wait_for_data_and_drain_count(out, timeout) > 0
     }
 
     pub fn clear(&self) {
@@ -149,72 +160,126 @@ mod tests {
         assert!(session.wait_for_data_and_drain(&mut out, Duration::from_millis(50)));
         assert_eq!(PenPacket::from_bytes(&out), PenPacket::tablet_size(2560, 1600));
     }
+
+    #[test]
+    fn wait_reports_exact_drained_byte_count() {
+        let session = NativeSession::new();
+        let samples = [2.0, 2.0, 100.0, 200.0, 0.5, 0.5, 0.0];
+        session.on_motion_event(1000.0, 1000.0, &samples, 1);
+        let mut out = [0u8; PACKET_SIZE * 4];
+        assert_eq!(
+            session.wait_for_data_and_drain_count(&mut out, Duration::from_millis(50)),
+            PACKET_SIZE
+        );
+    }
 }
 
 #[cfg(target_os = "android")]
 mod jni_bindings {
-    use jni::objects::JByteArray;
-    use jni::sys::{jboolean, jint, jlong, jsize};
-    use jni::JNIEnv;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
+
+    use jni::objects::{JByteArray, JClass, JFloatArray};
+    use jni::sys::{jboolean, jbyte, jfloat, jint, jlong, jsize};
+    use jni::JNIEnv;
 
     use super::NativeSession;
 
-    unsafe fn session(handle: jlong) -> &'static NativeSession {
-        &*(handle as *const NativeSession)
+    static SESSIONS: OnceLock<Mutex<HashMap<jlong, Arc<NativeSession>>>> = OnceLock::new();
+    static NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
+
+    thread_local! {
+        static FLOAT_SCRATCH: RefCell<Vec<f32>> = RefCell::new(Vec::new());
+        static BYTE_SCRATCH: RefCell<Vec<u8>> = RefCell::new(Vec::new());
+    }
+
+    fn sessions() -> &'static Mutex<HashMap<jlong, Arc<NativeSession>>> {
+        SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn get_session(handle: jlong) -> Option<Arc<NativeSession>> {
+        sessions()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&handle)
+            .cloned()
     }
 
     #[no_mangle]
     pub extern "system" fn Java_com_stylusbridge_NativeCore_nativeCreate(
         _env: JNIEnv,
-        _class: jni::objects::JClass,
+        _class: JClass,
     ) -> jlong {
-        Box::into_raw(Box::new(NativeSession::new())) as jlong
+        let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+        sessions()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(handle, Arc::new(NativeSession::new()));
+        handle
     }
 
     #[no_mangle]
     pub unsafe extern "system" fn Java_com_stylusbridge_NativeCore_nativeDestroy(
         _env: JNIEnv,
-        _class: jni::objects::JClass,
+        _class: JClass,
         handle: jlong,
     ) {
-        if handle != 0 {
-            drop(Box::from_raw(handle as *mut NativeSession));
-        }
+        sessions()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&handle);
     }
 
     #[no_mangle]
     pub unsafe extern "system" fn Java_com_stylusbridge_NativeCore_nativeOnMotionEvent(
         env: JNIEnv,
-        _class: jni::objects::JClass,
+        _class: JClass,
         handle: jlong,
-        width: jni::sys::jfloat,
-        height: jni::sys::jfloat,
-        samples: jni::objects::JFloatArray,
+        width: jfloat,
+        height: jfloat,
+        samples: JFloatArray,
         count: jint,
     ) {
-        if handle == 0 || count <= 0 {
+        if count <= 0 {
             return;
         }
         let needed = (count as usize) * super::STRIDE;
-        let mut buf = vec![0.0f32; needed];
-        if env.get_float_array_region(samples, 0, &mut buf).is_ok() {
-            session(handle).on_motion_event(width, height, &buf, count as usize);
+        let available = match env.get_array_length(&samples) {
+            Ok(l) if l >= 0 => l as usize,
+            _ => return,
+        };
+        if available < needed {
+            return;
         }
+        let Some(session) = get_session(handle) else {
+            return;
+        };
+        FLOAT_SCRATCH.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            if buf.len() < needed {
+                buf.resize(needed, 0.0);
+            }
+            if env.get_float_array_region(samples, 0, &mut buf[..needed]).is_ok() {
+                session.on_motion_event(width, height, &buf[..needed], count as usize);
+            }
+        });
     }
 
     #[no_mangle]
     pub unsafe extern "system" fn Java_com_stylusbridge_NativeCore_nativeWritePacket(
         _env: JNIEnv,
-        _class: jni::objects::JClass,
+        _class: JClass,
         handle: jlong,
         tool_type: jint,
         action: jint,
         x: jint,
         y: jint,
     ) {
-        if handle != 0 {
-            session(handle).write_packet(tool_type, action, x, y);
+        if let Some(session) = get_session(handle) {
+            session.write_packet(tool_type, action, x, y);
         }
     }
 
@@ -222,71 +287,88 @@ mod jni_bindings {
     #[no_mangle]
     pub unsafe extern "system" fn Java_com_stylusbridge_NativeCore_nativeDrain(
         env: JNIEnv,
-        _class: jni::objects::JClass,
+        _class: JClass,
         handle: jlong,
         dst: JByteArray,
         timeout_ms: jlong,
     ) -> jsize {
-        if handle == 0 {
+        let Some(session) = get_session(handle) else {
             return 0;
-        }
-        let len = match env.get_array_length(&dst) {
-            Ok(l) => l as usize,
-            Err(_) => return 0,
         };
-        let mut buf = vec![0u8; len];
-        let got = session(handle)
-            .wait_for_data_and_drain(&mut buf, Duration::from_millis(timeout_ms.max(0) as u64));
-        if !got || len == 0 {
-            return 0;
-        }
-        let signed: Vec<jni::sys::jbyte> = buf[..len].iter().map(|&b| b as i8).collect();
-        if env.set_byte_array_region(&dst, 0, &signed).is_err() {
-            return 0;
-        }
-        len as jsize
+        let len = match env.get_array_length(&dst) {
+            Ok(l) if l > 0 => l as usize,
+            _ => return 0,
+        };
+        BYTE_SCRATCH.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            buf.resize(len, 0);
+            let n = session.wait_for_data_and_drain_count(
+                &mut buf[..len],
+                Duration::from_millis(timeout_ms.max(0) as u64),
+            );
+            if n == 0 {
+                return 0;
+            }
+            let signed: &[jbyte] =
+                unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const jbyte, n) };
+            if env.set_byte_array_region(&dst, 0, signed).is_err() {
+                return 0;
+            }
+            n as jsize
+        })
     }
 
     #[no_mangle]
     pub unsafe extern "system" fn Java_com_stylusbridge_NativeCore_nativeWriteBytes(
         env: JNIEnv,
-        _class: jni::objects::JClass,
+        _class: JClass,
         handle: jlong,
         data: JByteArray,
         off: jint,
         len: jint,
     ) -> jboolean {
-        if handle == 0 || len != super::PACKET_SIZE as jint {
+        if len != super::PACKET_SIZE as jint || off < 0 {
             return 0;
         }
-        let mut raw = vec![0i8; len as usize];
+        let available = match env.get_array_length(&data) {
+            Ok(l) if l >= 0 => l as usize,
+            _ => return 0,
+        };
+        if (off as usize) + (len as usize) > available {
+            return 0;
+        }
+        let Some(session) = get_session(handle) else {
+            return 0;
+        };
+        let mut raw = [0i8; super::PACKET_SIZE];
         if env.get_byte_array_region(data, off, &mut raw).is_err() {
             return 0;
         }
-        let bytes: Vec<u8> = raw.iter().map(|&b| b as u8).collect();
-        if session(handle).write_bytes(&bytes) { 1 } else { 0 }
+        let bytes: [u8; super::PACKET_SIZE] = std::array::from_fn(|i| raw[i] as u8);
+        if session.write_bytes(&bytes) { 1 } else { 0 }
     }
 
     #[no_mangle]
     pub unsafe extern "system" fn Java_com_stylusbridge_NativeCore_nativeClear(
         _env: JNIEnv,
-        _class: jni::objects::JClass,
+        _class: JClass,
         handle: jlong,
     ) {
-        if handle != 0 {
-            session(handle).clear();
+        if let Some(session) = get_session(handle) {
+            session.clear();
         }
     }
 
     #[no_mangle]
     pub unsafe extern "system" fn Java_com_stylusbridge_NativeCore_nativeIsEmpty(
         _env: JNIEnv,
-        _class: jni::objects::JClass,
+        _class: JClass,
         handle: jlong,
     ) -> jboolean {
-        if handle == 0 {
-            return 1;
+        match get_session(handle) {
+            Some(session) if session.is_empty() => 1,
+            Some(_) => 0,
+            None => 1,
         }
-        if session(handle).is_empty() { 1 } else { 0 }
     }
 }
