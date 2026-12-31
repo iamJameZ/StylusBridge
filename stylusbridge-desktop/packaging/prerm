@@ -1,0 +1,7 @@
+#!/bin/sh
+# Undo the Wi-Fi fix when StylusBridge is removed, but keep it during upgrades.
+# Debian passes "remove", RPM passes the number of versions left.
+case "${1-}" in
+    remove|0) /usr/lib/stylusbridge/wifi-fix off 2>/dev/null || true ;;
+esac
+exit 0

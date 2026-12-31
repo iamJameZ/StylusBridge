@@ -1,0 +1,112 @@
+package com.stylusbridge
+
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * JNI bridge to `stylusbridge-core/src/android.rs`.
+ *
+ * The native side computes tilt angles, scales coordinates, packs 22-byte
+ * `PenPacket`s and owns the drop-oldest-move packet ring. One JNI transition
+ * per `MotionEvent` (batched historical samples), zero allocations on the
+ * sample path, no JVM monitor contention between the UI and writer threads.
+ *
+ * On the host JVM (unit tests without the NDK library), a Kotlin
+ * [PacketRingBuffer] fallback provides identical behavior so tests run without
+ * loading a native `.so`.
+ */
+object NativeCore {
+    private val loaded: Boolean = try {
+        System.loadLibrary("stylusbridge_core")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
+    private val fallbackQueues = ConcurrentHashMap<Long, PacketRingBuffer>()
+    private val nextHandle = AtomicLong(1)
+
+    fun create(): Long =
+        if (loaded) nativeCreate()
+        else {
+            val h = nextHandle.getAndIncrement()
+            fallbackQueues[h] = PacketRingBuffer(PacketRingBuffer.DEFAULT_CAPACITY)
+            h
+        }
+
+    fun destroy(handle: Long) {
+        if (loaded) nativeDestroy(handle) else fallbackQueues.remove(handle)
+    }
+
+    /** Interleaved samples: [toolType, action, x, y, pressure, tiltRad, orientationRad] × count. */
+    fun onMotionEvent(handle: Long, width: Float, height: Float, samples: FloatArray, count: Int) {
+        if (loaded) {
+            nativeOnMotionEvent(handle, width, height, samples, count)
+            return
+        }
+        fallbackSink(handle)?.onSamples(width, height, samples, count)
+    }
+
+    fun writePacket(handle: Long, toolType: Int, action: Int, x: Int, y: Int) {
+        if (loaded) {
+            nativeWritePacket(handle, toolType, action, x, y)
+            return
+        }
+        val queue = fallbackQueues[handle] ?: return
+        val buf = ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(toolType.toByte()).put(action.toByte()).putInt(x).putInt(y)
+        buf.putInt(0).putInt(0).putInt(0)
+        queue.write(buf.array(), 0, 22)
+    }
+
+    fun writeBytes(handle: Long, data: ByteArray, off: Int, len: Int): Boolean {
+        if (loaded) return nativeWriteBytes(handle, data, off, len)
+        val queue = fallbackQueues[handle] ?: return false
+        queue.write(data, off, len)
+        return true
+    }
+
+    /** Waits up to [timeoutMs] for packets, filling [dst]; returns bytes written. */
+    fun drain(handle: Long, dst: ByteArray, timeoutMs: Long): Int {
+        if (loaded) return nativeDrain(handle, dst, timeoutMs)
+        val queue = fallbackQueues[handle] ?: return 0
+        var bytes = 0
+        val ok = queue.waitForDataAndDrain(object : OutputStream() {
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                bytes = len
+                System.arraycopy(b, off, dst, 0, minOf(len, dst.size))
+            }
+            override fun write(b: Int) { /* unused */ }
+        }, timeoutMs)
+        return if (ok) bytes else 0
+    }
+
+    fun isEmpty(handle: Long): Boolean =
+        if (loaded) nativeIsEmpty(handle) else fallbackQueues[handle]?.isEmpty() ?: true
+
+    fun clear(handle: Long) {
+        if (loaded) nativeClear(handle) else fallbackQueues[handle]?.clear()
+    }
+
+    private fun fallbackSink(handle: Long): PacketSink? {
+        val queue = fallbackQueues[handle] ?: return null
+        val output = object : OutputStream() {
+            override fun write(b: ByteArray, off: Int, len: Int) = queue.write(b, off, len)
+            override fun write(b: Int) { /* unused */ }
+        }
+        return OutputStreamPacketSink(output)
+    }
+
+    // --- JNI declarations (resolved from libstylusbridge_core.so) ---
+    private external fun nativeCreate(): Long
+    private external fun nativeDestroy(handle: Long)
+    private external fun nativeOnMotionEvent(handle: Long, width: Float, height: Float, samples: FloatArray, count: Int)
+    private external fun nativeWritePacket(handle: Long, toolType: Int, action: Int, x: Int, y: Int)
+    private external fun nativeWriteBytes(handle: Long, data: ByteArray, off: Int, len: Int): Boolean
+    private external fun nativeDrain(handle: Long, dst: ByteArray, timeoutMs: Long): Int
+    private external fun nativeIsEmpty(handle: Long): Boolean
+    private external fun nativeClear(handle: Long)
+}

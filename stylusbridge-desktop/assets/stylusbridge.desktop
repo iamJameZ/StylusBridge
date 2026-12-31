@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=StylusBridge
+Comment=StylusBridge Android Graphics Tablet & Stylus Driver
+Exec=StylusBridge
+Icon=stylusbridge
+Terminal=false
+Type=Application
+Categories=Graphics;Utility;
+Keywords=tablet;pad;wacom;digitizer;stylus;android;drawing;
+StartupNotify=true

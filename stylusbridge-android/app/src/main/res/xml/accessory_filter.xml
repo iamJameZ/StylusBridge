@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<resources>
+    <!-- AOA identity kept identical to InkBridge 1.1.x so both apps interoperate. -->
+    <usb-accessory manufacturer="dzadobrischi" model="InkBridgeHost" version="1.0"/>
+</resources>

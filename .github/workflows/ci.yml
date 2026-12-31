@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test Rust core
+        working-directory: stylusbridge-core
+        run: cargo test --all-targets
+
+  desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Qt5, libusb and test deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qtbase5-dev qtdeclarative5-dev qttools5-dev \
+            qtsvg5-dev qtconnectivity5-dev qt5-qmake libusb-1.0-0-dev \
+            libqt5test5 qtbase5-dev-tools
+      - name: Configure & build (Rust core ON)
+        working-directory: stylusbridge-desktop
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build -j
+      - name: Qt tests
+        working-directory: stylusbridge-desktop
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Kotlin unit tests
+        working-directory: stylusbridge-android
+        run: ./gradlew test

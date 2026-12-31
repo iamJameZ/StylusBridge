@@ -1,8 +1,19 @@
 # InkBridge Rust Core — Detailed Plan & Roadmap
 
-**Status:** Proposal (based on the document-indexer analysis of `InkBridge` sources 54, 55, 56, 57)
+**Status:** Implementation in progress — initial source commit delivered (see below)
 **Scope:** Performance-oriented rewrite of the Android and Linux desktop *input hot paths* into a shared Rust core
 **License:** AGPL-3.0-or-later (all new Rust code and bindings must carry the same license)
+
+### Implementation status (initial source commit)
+
+| Work package | State | Delivered |
+|---|---|---|
+| WP0 — Baseline & golden vectors | Partial | Full source imported from InkBridge 1.1.1 (clean, no build artifacts); existing QtTest/JUnit suites preserved |
+| WP1 — `wire` + `crypto` | **Done** | `stylusbridge-core/src/{wire,crypto}.rs`, pure-Rust SHA-256/HMAC-SHA256, unit tests |
+| WP2 — desktop hot path + C ABI | **Done** | `pressure`, `geometry`, `stylus`, `uinput`, `ffi`, `inkbridge.h`; CMake `USE_RUST_CORE` option; all 3 transports feed `ink_stylus_feed`; legacy C++ path kept behind `USE_RUST_CORE=OFF` |
+| WP3 — Android native ring + JNI | **Done** | `android.rs` JNI, `NativeCore.kt`, `NativeQueue.kt`, `PacketSink.kt`; `TouchListener` batches historical samples in one native call; JVM fallback keeps unit tests runnable |
+| WP4 — Rust-owned transport I/O | Not started | Transports still owned by Qt/Kotlin sockets; feeds go through Rust core |
+| WP5 — Legacy cleanup & release | Not started | Dead C++ files (`hid.cpp`, `log.c`, `error.c`, etc.) retained for `test_virtualstylus` until tests are ported |
 
 ---
 

@@ -1,0 +1,20 @@
+[package]
+name = "stylusbridge-core"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "Shared zero-allocation input core for StylusBridge (Android + Linux desktop)"
+repository = "https://github.com/iamJameZ/StylusBridge"
+
+[lib]
+name = "stylusbridge_core"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+panic = "abort"
+strip = "symbols"
