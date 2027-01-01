@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 pub const TYPE_PEN_SAMPLE: u8 = 1;
 pub const TYPE_TOOL_COMMAND: u8 = 2;
 pub const TYPE_STATUS: u8 = 3;
+pub const TYPE_HOVER_CONFIG: u8 = 4;
 pub const HELLO_VERSION: u16 = 1;
 pub const TOOL_RESTORE: u8 = 0;
 pub const TOOL_PEN: u8 = 1;
@@ -37,6 +38,7 @@ pub struct WirePenSample {
     pub tool: u8,
     pub touching: bool,
     pub button_pressed: bool,
+    pub hovering: bool,
     pub timestamp_ns: u64,
 }
 
@@ -44,6 +46,7 @@ pub struct WirePenSample {
 pub enum WireMessage {
     PenSample(WirePenSample),
     ToolCommand(u8),
+    HoverConfig { style: u8, always: bool },
 }
 
 pub fn parse_pen_sample_payload(payload: &[u8; PEN_SAMPLE_SIZE]) -> WirePenSample {
@@ -59,6 +62,7 @@ pub fn parse_pen_sample_payload(payload: &[u8; PEN_SAMPLE_SIZE]) -> WirePenSampl
         tool: payload[20],
         touching: payload[21] != 0,
         button_pressed: payload[22] != 0,
+        hovering: payload[23] != 0,
         timestamp_ns,
     }
 }
@@ -83,6 +87,9 @@ pub struct StylusBridgeLink {
     active_tool: u8,
     last_pos: Option<Pos2>,
     last_os_in_canvas: bool,
+    hover_indicator: Option<(Pos2, u8)>,
+    hover_style: u8,
+    hover_always: bool,
     pub samples_received: u64,
     pub tool_commands_received: u64,
     pub protocol_errors: u64,
@@ -105,6 +112,9 @@ impl StylusBridgeLink {
             active_tool: 0,
             last_pos: None,
             last_os_in_canvas: false,
+            hover_indicator: None,
+            hover_style: 0,
+            hover_always: false,
             samples_received: 0,
             tool_commands_received: 0,
             protocol_errors: 0,
@@ -117,6 +127,30 @@ impl StylusBridgeLink {
 
     pub fn touching(&self) -> bool {
         self.touching
+    }
+
+    /// Screen-space hover indicator position and tool (1 pen, 2 eraser).
+    pub fn hover_indicator(&self) -> Option<(Pos2, u8)> {
+        self.hover_indicator
+    }
+
+    /// (style, always_show): style 0 ring+dot, 1 ring, 2 dot, 3 crosshair.
+    pub fn hover_config(&self) -> (u8, bool) {
+        (self.hover_style, self.hover_always)
+    }
+
+    fn apply_hover_config(&mut self, style: u8, always: bool) {
+        self.hover_style = style.min(3);
+        self.hover_always = always;
+        if self.touching {
+            if always {
+                self.hover_indicator = self
+                    .last_pos
+                    .map(|pos| (pos, self.active_tool.max(1)));
+            } else {
+                self.hover_indicator = None;
+            }
+        }
     }
 
     fn disconnect(&mut self) {
@@ -262,6 +296,15 @@ impl StylusBridgeLink {
                         out.push(WireMessage::ToolCommand(tool));
                     }
                 }
+                TYPE_HOVER_CONFIG => {
+                    if self.rx.len() < 3 {
+                        break;
+                    }
+                    let style = self.rx[1];
+                    let always = self.rx[2] != 0;
+                    self.rx.drain(..3);
+                    out.push(WireMessage::HoverConfig { style, always });
+                }
                 _ => {
                     self.protocol_error();
                     break;
@@ -347,6 +390,7 @@ impl StylusBridgeLink {
         });
         self.touching = false;
         self.active_tool = 0;
+        self.hover_indicator = None;
         self.schedule_tool_restore();
         let _ = tool;
     }
@@ -359,6 +403,7 @@ impl StylusBridgeLink {
         events: &mut Vec<Event>,
     ) {
         if sample.touching {
+            self.hover_indicator = self.hover_always.then_some((pos, sample.tool));
             let force = Some(sample.pressure.clamp(0.0, 1.0).max(0.001));
             if !self.touching {
                 self.override_tool(tool, sample.tool);
@@ -425,6 +470,7 @@ impl StylusBridgeLink {
                 let end_pos = self.last_pos.unwrap_or(pos);
                 self.emit_lift(tool, events, end_pos);
             }
+            self.hover_indicator = sample.hovering.then_some((pos, sample.tool));
             events.push(Event::PointerMoved(pos));
             self.last_pos = Some(pos);
         }
@@ -447,9 +493,12 @@ impl StylusBridgeLink {
             self.filter_os_events(canvas_rect, ctx, input);
         }
         let mut events = Vec::new();
-        if was_active && !active && self.touching {
-            let end = self.last_pos.unwrap_or(Pos2::ZERO);
-            self.emit_lift(tool, &mut events, end);
+        if was_active && !active {
+            self.hover_indicator = None;
+            if self.touching {
+                let end = self.last_pos.unwrap_or(Pos2::ZERO);
+                self.emit_lift(tool, &mut events, end);
+            }
         }
         for message in messages {
             match message {
@@ -459,13 +508,22 @@ impl StylusBridgeLink {
                     TOOL_ERASER => self.override_tool(tool, TOOL_ERASER),
                     _ => {}
                 },
+                WireMessage::HoverConfig { style, always } => {
+                    self.apply_hover_config(style, always);
+                }
                 WireMessage::PenSample(sample) => {
-                    if let Some(rect) = canvas_rect {
+                    let pos = canvas_rect.and_then(|rect| {
                         let pos = map_pos(rect, sample.x, sample.y);
+                        pos_on_canvas(rect, pos, ctx).then_some(pos)
+                    });
+                    if let Some(pos) = pos {
                         self.handle_sample(sample, pos, tool, &mut events);
-                    } else if self.touching {
-                        let end = self.last_pos.unwrap_or(Pos2::ZERO);
-                        self.emit_lift(tool, &mut events, end);
+                    } else {
+                        self.hover_indicator = None;
+                        if self.touching {
+                            let end = self.last_pos.unwrap_or(Pos2::ZERO);
+                            self.emit_lift(tool, &mut events, end);
+                        }
                     }
                 }
             }
@@ -527,7 +585,9 @@ mod tests {
 
     #[test]
     fn parses_pen_payload_fields() {
-        let sample = parse_pen_sample_payload(&pen_payload(1234, -5, 0.75, 2, true));
+        let mut payload = pen_payload(1234, -5, 0.75, 2, true);
+        payload[23] = 1;
+        let sample = parse_pen_sample_payload(&payload);
         assert_eq!(sample.x, 1234);
         assert_eq!(sample.y, -5);
         assert_eq!(sample.pressure, 0.75);
@@ -536,7 +596,60 @@ mod tests {
         assert_eq!(sample.tool, 2);
         assert!(sample.touching);
         assert!(!sample.button_pressed);
+        assert!(sample.hovering);
         assert_eq!(sample.timestamp_ns, 123);
+    }
+
+    #[test]
+    fn hover_indicator_follows_hover_and_clears_on_touch() {
+        let canvas = egui::Rect::from_min_size(Pos2::new(100.0, 50.0), egui::vec2(800.0, 600.0));
+        let mut link = StylusBridgeLink {
+            path: PathBuf::new(),
+            writer: None,
+            shared: None,
+            reader: None,
+            rx: Vec::new(),
+            hello_received: true,
+            next_connect: Instant::now() + Duration::from_secs(60),
+            active_status_sent: true,
+            saved_tool: None,
+            restore_pending: false,
+            touching: false,
+            active_tool: 0,
+            last_pos: None,
+            last_os_in_canvas: false,
+            hover_indicator: None,
+            hover_style: 0,
+            hover_always: false,
+            samples_received: 0,
+            tool_commands_received: 0,
+            protocol_errors: 0,
+        };
+        let mut tool = Tool::Select;
+        let mut events = Vec::new();
+        let pos = map_pos(canvas, 32768, 16384);
+
+        let mut hover_payload = pen_payload(32768, 16384, 0.0, TOOL_PEN, false);
+        hover_payload[23] = 1;
+        let hover = parse_pen_sample_payload(&hover_payload);
+        link.handle_sample(hover, pos, &mut tool, &mut events);
+        assert_eq!(link.hover_indicator(), Some((pos, TOOL_PEN)));
+
+        let down = parse_pen_sample_payload(&pen_payload(32768, 16384, 0.5, TOOL_PEN, true));
+        link.handle_sample(down, pos, &mut tool, &mut events);
+        assert_eq!(link.hover_indicator(), None);
+
+        let up = parse_pen_sample_payload(&pen_payload(32768, 16384, 0.0, TOOL_PEN, false));
+        link.handle_sample(up, pos, &mut tool, &mut events);
+        assert_eq!(link.hover_indicator(), None);
+
+        // Always-show keeps the indicator at the active position while writing.
+        link.apply_hover_config(2, true);
+        assert_eq!(link.hover_config(), (2, true));
+        link.handle_sample(down, pos, &mut tool, &mut events);
+        assert_eq!(link.hover_indicator(), Some((pos, TOOL_PEN)));
+        link.apply_hover_config(2, false);
+        assert_eq!(link.hover_indicator(), None);
     }
 
     #[test]
@@ -558,6 +671,9 @@ mod tests {
             active_tool: 0,
             last_pos: None,
             last_os_in_canvas: false,
+            hover_indicator: None,
+            hover_style: 0,
+            hover_always: false,
             samples_received: 0,
             tool_commands_received: 0,
             protocol_errors: 0,
@@ -651,6 +767,7 @@ mod tests {
         let mut stream = Vec::new();
         stream.extend_from_slice(b"SBCS");
         stream.extend_from_slice(&HELLO_VERSION.to_le_bytes());
+        stream.extend_from_slice(&[TYPE_HOVER_CONFIG, 3, 1]);
         stream.extend_from_slice(&[TYPE_TOOL_COMMAND, TOOL_PEN]);
         stream.extend_from_slice(&pen_message(&pen_payload(1234, 5678, 0.5, TOOL_PEN, true)));
         stream.extend_from_slice(&pen_message(&pen_payload(1234, 5678, 0.0, TOOL_PEN, false)));
@@ -664,15 +781,16 @@ mod tests {
         let mut messages = Vec::new();
         for _ in 0..100 {
             messages = link.poll(&ctx);
-            if messages.len() >= 3 {
+            if messages.len() >= 4 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         sender.join().unwrap();
-        assert_eq!(messages.len(), 3);
-        assert_eq!(messages[0], WireMessage::ToolCommand(TOOL_PEN));
-        match messages[1] {
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0], WireMessage::HoverConfig { style: 3, always: true });
+        assert_eq!(messages[1], WireMessage::ToolCommand(TOOL_PEN));
+        match messages[2] {
             WireMessage::PenSample(s) => {
                 assert_eq!(s.x, 1234);
                 assert!(s.touching);

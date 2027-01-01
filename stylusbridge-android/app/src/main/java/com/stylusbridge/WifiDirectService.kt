@@ -191,6 +191,6 @@ object WifiDirectService {
 /** Sends pen input to whichever PC is connected to [server]. */
 internal fun createTouchListener(context: Context, server: WifiPenServer): TouchListener {
     val stylusOnly = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        .getBoolean("stylus_only", false)
+        .getBoolean("stylus_only", true)
     return TouchListener(server.sink, stylusOnly)
 }

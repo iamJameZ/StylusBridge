@@ -54,7 +54,7 @@ fun DashboardScreen(
     val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     var showTutorial by remember { mutableStateOf(prefs.getBoolean("first_launch", true)) }
-    var isStylusOnly by remember { mutableStateOf(prefs.getBoolean("stylus_only", false)) }
+    var isStylusOnly by remember { mutableStateOf(prefs.getBoolean("stylus_only", true)) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(modifier = Modifier.fillMaxSize()) {

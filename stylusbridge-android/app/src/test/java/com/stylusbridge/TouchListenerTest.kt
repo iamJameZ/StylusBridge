@@ -56,6 +56,15 @@ class TouchListenerTest {
         }
     }
 
+    @Test fun fingerOnlyIsIgnoredInStylusOnlyMode() {
+        val l = TouchListener(out, stylusOnly = true)
+        l.onTouch(view, event(DOWN, finger))
+        l.onTouch(view, event(MOVE, finger))
+        l.onTouch(view, event(UP, finger))
+        l.onGenericMotion(view, event(MotionEvent.ACTION_HOVER_MOVE, finger))
+        assertEquals(emptyList<Sent>(), sent())
+    }
+
     @Test fun palmFirstDoesNotBlockPenInStylusOnlyMode() {
         val l = TouchListener(out, stylusOnly = true)
         l.onTouch(view, event(DOWN, finger))

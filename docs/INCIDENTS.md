@@ -73,7 +73,7 @@ Concrete failures found while bringing up the Android + Linux desktop build on h
 
 **Cause:** persisted user preference, not a transport bug: **Stylus Only** was enabled from an earlier session.
 
-**Fix / guidance:** tap the top-right **Stylus Only** toggle on the Android dashboard to switch to **Touch & Stylus Mode**; the setting is stored in `shared_prefs/settings.xml` as `stylus_only`.
+**Fix / guidance:** tap the top-right **Stylus Only** toggle on the Android dashboard to switch between modes; the setting is stored in `shared_prefs/settings.xml` as `stylus_only`. **Current default is Stylus Only (`true`): in that mode only stylus/eraser events are forwarded, and finger touches are ignored.**
 
 **Diagnostics:**
 - Check the preference with `adb shell run-as com.stylusbridge cat shared_prefs/settings.xml`.

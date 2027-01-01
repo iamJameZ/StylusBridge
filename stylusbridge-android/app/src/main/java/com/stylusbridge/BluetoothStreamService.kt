@@ -51,7 +51,7 @@ object BluetoothStreamService {
         return try {
             btSocket.connect()
             val stylusOnly = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-                .getBoolean("stylus_only", false)
+                .getBoolean("stylus_only", true)
             currentListener = TouchListener(queue.sink, stylusOnly)
             queue.clear()
             socket = btSocket

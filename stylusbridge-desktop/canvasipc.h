@@ -16,6 +16,7 @@ namespace CanvasProtocol {
 constexpr quint8 TypePenSample = 1;
 constexpr quint8 TypeToolCommand = 2;
 constexpr quint8 TypeStatus = 3;
+constexpr quint8 TypeHoverConfig = 4;
 constexpr char HelloMagic[4] = {'S', 'B', 'C', 'S'};
 constexpr quint16 Version = 1;
 
@@ -31,6 +32,7 @@ QByteArray encodeHello();
 QByteArray encodePenSample(const InkPenSample &sample);
 QByteArray encodeToolCommand(quint8 tool);
 QByteArray encodeStatus(quint8 code);
+QByteArray encodeHoverConfig(quint8 style, bool always);
 }
 
 class CanvasIpc : public QObject
@@ -57,6 +59,9 @@ public:
 
     quint64 droppedSamples() const { return m_dropped.load(std::memory_order_relaxed); }
     void resetDroppedSamples() { m_dropped.store(0, std::memory_order_relaxed); }
+
+    // Style: 0 ring+dot, 1 ring, 2 dot, 3 crosshair. Sent on connect and live updates.
+    void setHoverConfig(quint8 style, bool always);
 
 public slots:
     void disconnectClient();
@@ -96,6 +101,8 @@ private:
     InkStylus *m_sinkHandle = nullptr;
     quint8 m_txLastTool = 0;
     bool m_txWasTouching = false;
+    quint8 m_hoverStyle = 0;
+    bool m_hoverAlways = false;
 };
 
 #endif // CANVASIPC_H

@@ -147,6 +147,7 @@ Backend::Backend(QObject *parent)
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, &Backend::refreshScreens, Qt::QueuedConnection);
 
     m_canvasIpc = new CanvasIpc(this);
+    m_canvasIpc->setHoverConfig(quint8(m_hoverStyle), m_hoverAlwaysShow);
     m_canvasLauncher = new CanvasLauncher(this);
     m_canvasLauncher->setDarkMode(m_darkMode);
     connect(m_canvasLauncher, &CanvasLauncher::runningChanged, this, &Backend::onCanvasRunningChanged);
@@ -232,6 +233,8 @@ void Backend::loadSettings() {
     setSwapAxis(m_settings.value("swapAxis", false).toBool());
     setDarkMode(m_settings.value("darkMode", false).toBool());
     setKeepProportions(m_settings.value("keepProportions", false).toBool());
+    setHoverStyle(m_settings.value("hoverStyle", 0).toInt());
+    setHoverAlwaysShow(m_settings.value("hoverAlwaysShow", false).toBool());
     m_preferredScreen = m_settings.value("screen").toString();
     m_wifiPassword = m_settings.value("wifiPassword").toString();
     m_wifiAddress = m_settings.value("wifiAddress").toString();
@@ -491,6 +494,25 @@ void Backend::setDarkMode(bool dark) {
     emit settingsChanged();
 }
 
+void Backend::setHoverStyle(int style)
+{
+    style = qBound(0, style, 3);
+    if (m_hoverStyle == style) return;
+    m_hoverStyle = style;
+    m_settings.setValue("hoverStyle", style);
+    if (m_canvasIpc) m_canvasIpc->setHoverConfig(quint8(m_hoverStyle), m_hoverAlwaysShow);
+    emit settingsChanged();
+}
+
+void Backend::setHoverAlwaysShow(bool always)
+{
+    if (m_hoverAlwaysShow == always) return;
+    m_hoverAlwaysShow = always;
+    m_settings.setValue("hoverAlwaysShow", always);
+    if (m_canvasIpc) m_canvasIpc->setHoverConfig(quint8(m_hoverStyle), m_hoverAlwaysShow);
+    emit settingsChanged();
+}
+
 bool Backend::isCanvasRunning() const
 {
     return m_canvasActive && m_canvasLauncher && m_canvasLauncher->isRunning();
@@ -531,6 +553,9 @@ void Backend::startCanvas(const QString &initialFile)
     }
     m_canvasActive = true;
     syncRustSettings();
+    // Canvas mode owns the pen exclusively: stop system-wide uinput injection
+    // so strokes only reach the Excalidraw companion.
+    ink_stylus_set_uinput_enabled(m_rustStylus, false);
     m_canvasIpc->registerSink(m_rustStylus);
     m_canvasLauncher->setDarkMode(m_darkMode);
     if (!m_canvasLauncher->start(socketPath, initialFile, &error)) {
@@ -538,6 +563,7 @@ void Backend::startCanvas(const QString &initialFile)
         m_canvasIpc->unregisterSink();
         m_canvasIpc->closeServer();
         syncRustSettings();
+        ink_stylus_set_uinput_enabled(m_rustStylus, true);
         setCanvasError(error);
         emit canvasRunningChanged();
         return;
@@ -558,6 +584,10 @@ void Backend::cleanupCanvas()
 #ifdef USE_RUST_CORE
     if (m_rustStylus) ink_stylus_set_canvas_sink(m_rustStylus, nullptr, nullptr);
     syncRustSettings();
+    if (m_rustStylus) {
+        ink_stylus_set_uinput_enabled(m_rustStylus, true);
+        ink_stylus_release_pen(m_rustStylus);
+    }
 #endif
     if (wasActive) emit canvasRunningChanged();
 }
@@ -764,6 +794,8 @@ void Backend::resetDefaults() {
     setPenButton(0);
     setSwapAxis(false);
     setKeepProportions(false);
+    setHoverStyle(0);
+    setHoverAlwaysShow(false);
     qDebug() << "Defaults Reset";
 }
 

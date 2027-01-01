@@ -767,6 +767,201 @@ ApplicationWindow {
                         }
                     }
 
+                    // SECTION: HOVER INDICATOR
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        Label {
+                            text: "Hover Indicator"
+                            font.weight: Font.Bold
+                            font.pixelSize: 18
+                            font.letterSpacing: -0.3
+                            color: textCol
+                            Behavior on color { ColorAnimation { duration: animDuration } }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: hoverSettingsLayout.implicitHeight + 48
+                            color: cardCol
+                            radius: 12
+                            border.color: borderCol
+                            border.width: 1
+
+                            Behavior on color { ColorAnimation { duration: animDuration } }
+                            Behavior on border.color { ColorAnimation { duration: animDuration } }
+
+                            ColumnLayout {
+                                id: hoverSettingsLayout
+                                anchors.fill: parent
+                                anchors.margins: 24
+                                spacing: 20
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 24
+
+                                    Rectangle {
+                                        Layout.preferredWidth: 148
+                                        Layout.preferredHeight: 112
+                                        radius: 10
+                                        color: isDark ? "#111111" : "#f4f4f6"
+                                        border.color: borderCol
+                                        border.width: 1
+
+                                        Item {
+                                            anchors.centerIn: parent
+                                            width: 56
+                                            height: 56
+
+                                            Rectangle {
+                                                visible: backend.hoverStyle === 0 || backend.hoverStyle === 1
+                                                anchors.centerIn: parent
+                                                width: 40
+                                                height: 40
+                                                radius: 20
+                                                color: "transparent"
+                                                border.width: 2
+                                                border.color: accentCol
+                                            }
+                                            Rectangle {
+                                                visible: backend.hoverStyle === 0
+                                                anchors.centerIn: parent
+                                                width: 6
+                                                height: 6
+                                                radius: 3
+                                                color: accentCol
+                                            }
+                                            Rectangle {
+                                                visible: backend.hoverStyle === 2
+                                                anchors.centerIn: parent
+                                                width: 14
+                                                height: 14
+                                                radius: 7
+                                                color: accentCol
+                                            }
+                                            Rectangle {
+                                                visible: backend.hoverStyle === 3
+                                                anchors.centerIn: parent
+                                                width: 46
+                                                height: 2
+                                                color: accentCol
+                                            }
+                                            Rectangle {
+                                                visible: backend.hoverStyle === 3
+                                                anchors.centerIn: parent
+                                                width: 2
+                                                height: 46
+                                                color: accentCol
+                                            }
+                                            Rectangle {
+                                                visible: backend.hoverStyle === 3
+                                                anchors.centerIn: parent
+                                                width: 6
+                                                height: 6
+                                                radius: 3
+                                                color: accentCol
+                                            }
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 10
+
+                                        Label {
+                                            text: "Design"
+                                            color: textCol
+                                            font.pixelSize: 14
+                                            font.weight: Font.Medium
+                                            Behavior on color { ColorAnimation { duration: animDuration } }
+                                        }
+                                        ChoiceRow {
+                                            theme: window
+                                            options: ["Ring + dot", "Ring", "Dot", "Crosshair"]
+                                            currentIndex: backend.hoverStyle
+                                            onChosen: backend.setHoverStyle(index)
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: "Shown on the canvas where the stylus hovers. The eraser uses an orange indicator."
+                                            wrapMode: Text.WordWrap
+                                            font.pixelSize: 12
+                                            lineHeight: 1.15
+                                            color: subTextCol
+                                            Behavior on color { ColorAnimation { duration: animDuration } }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 1
+                                    Layout.fillWidth: true
+                                    color: borderCol
+                                    opacity: 0.6
+                                    Behavior on color { ColorAnimation { duration: animDuration } }
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 16
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 4
+                                        Label {
+                                            text: "Keep visible while writing"
+                                            color: textCol
+                                            font.pixelSize: 14
+                                            font.weight: Font.Medium
+                                            Behavior on color { ColorAnimation { duration: animDuration } }
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: "Keep the indicator shown on the canvas while the stylus is touching and drawing."
+                                            wrapMode: Text.WordWrap
+                                            font.pixelSize: 12
+                                            lineHeight: 1.15
+                                            color: subTextCol
+                                            Behavior on color { ColorAnimation { duration: animDuration } }
+                                        }
+                                    }
+
+                                    CheckBox {
+                                        checked: backend.hoverAlwaysShow
+                                        onToggled: backend.setHoverAlwaysShow(checked)
+
+                                        indicator: Rectangle {
+                                            implicitWidth: 22
+                                            implicitHeight: 22
+                                            x: parent.leftPadding
+                                            y: parent.height / 2 - height / 2
+                                            radius: 5
+                                            border.color: parent.checked ? accentCol : borderCol
+                                            border.width: 2
+                                            color: parent.checked ? accentCol : "transparent"
+
+                                            Behavior on color { ColorAnimation { duration: animDuration } }
+                                            Behavior on border.color { ColorAnimation { duration: animDuration } }
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: "✓"
+                                                color: "white"
+                                                font.pixelSize: 14
+                                                font.bold: true
+                                                opacity: parent.parent.checked ? 1 : 0
+
+                                                Behavior on opacity { NumberAnimation { duration: 150 } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // SECTION 3: ADVANCED SETTINGS
                     ColumnLayout {
                         Layout.fillWidth: true

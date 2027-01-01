@@ -23,6 +23,7 @@ pub struct InkPenSample {
     pub tool: u8,
     pub touching: u8,
     pub button_pressed: u8,
+    pub hovering: u8,
     pub timestamp_ns: u64,
 }
 
@@ -37,6 +38,7 @@ impl From<PenSample> for InkPenSample {
             tool: s.tool,
             touching: u8::from(s.touching),
             button_pressed: u8::from(s.button_pressed),
+            hovering: u8::from(s.hovering),
             timestamp_ns: s.timestamp_ns,
         }
     }
@@ -54,6 +56,7 @@ struct Inner {
     writer: UinputWriter,
     decoder: PacketDecoder,
     canvas_sink: Option<CanvasSink>,
+    uinput_enabled: bool,
 }
 
 fn emit_sample(sink: &Option<CanvasSink>, sample: Option<PenSample>) {
@@ -73,6 +76,9 @@ impl Inner {
         let Some(frame) = frame else {
             return 0;
         };
+        if !self.uinput_enabled {
+            return 0;
+        }
         match self.writer.write_frame(frame.as_slice()) {
             Ok(()) => 1,
             Err(_) => -1,
@@ -90,6 +96,7 @@ impl InkStylus {
                 writer: UinputWriter::new(),
                 decoder: PacketDecoder::new(),
                 canvas_sink: None,
+                uinput_enabled: true,
             }),
         }
     }
@@ -191,6 +198,7 @@ pub unsafe extern "C" fn ink_stylus_feed(
             writer,
             decoder,
             canvas_sink,
+            uinput_enabled,
         } = inner;
         let mut result: c_int = 0;
         let mut write_error = false;
@@ -205,7 +213,7 @@ pub unsafe extern "C" fn ink_stylus_feed(
             Decoded::Event(event) => {
                 if let Some(frame) = engine.on_event(&event) {
                     emit_sample(canvas_sink, engine.last_sample());
-                    if writer.write_frame(frame.as_slice()).is_err() {
+                    if *uinput_enabled && writer.write_frame(frame.as_slice()).is_err() {
                         write_error = true;
                     }
                 }
@@ -382,6 +390,20 @@ pub unsafe extern "C" fn ink_stylus_set_canvas_sink(
             cb,
             ctx: ctx as usize,
         });
+    });
+}
+
+/// Enables or disables writes to `/dev/uinput`. When disabled (Canvas mode),
+/// pen events only go to the registered canvas sink; state still advances and
+/// the virtual tablet receives a lift before suppression starts.
+#[no_mangle]
+pub unsafe extern "C" fn ink_stylus_set_uinput_enabled(handle: *mut InkStylus, enabled: bool) {
+    let _ = with_inner(handle, |inner| {
+        if !enabled && inner.uinput_enabled {
+            let frame = inner.engine.release_pen();
+            let _ = inner.flush(frame);
+        }
+        inner.uinput_enabled = enabled;
     });
 }
 
@@ -572,6 +594,45 @@ mod tests {
         unsafe {
             (*(ctx as *const std::sync::atomic::AtomicUsize))
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn canvas_only_mode_skips_uinput_writes() {
+        let handle = ink_stylus_new();
+        let mut samples: Vec<InkPenSample> = Vec::new();
+        unsafe {
+            (*handle).inner.lock().unwrap().engine.set_ready(true);
+            ink_stylus_set_uinput_enabled(handle, false);
+            ink_stylus_set_canvas_sink(
+                handle,
+                Some(collect_sample),
+                &mut samples as *mut Vec<InkPenSample> as *mut c_void,
+            );
+            let packet = PenPacket {
+                tool_type: 2,
+                action: 2,
+                x: 100,
+                y: 200,
+                pressure: 2048,
+                tilt_x: 0,
+                tilt_y: 0,
+            }
+            .to_bytes();
+            // With uinput suppressed, feed succeeds without touching the
+            // (uninitialized) writer and still delivers the canvas sample.
+            let rc = ink_stylus_feed(handle, packet.as_ptr(), packet.len());
+            assert_eq!(rc, 1);
+            assert_eq!(samples.len(), 1);
+            assert_eq!(samples[0].touching, 1);
+
+            ink_stylus_release_pen(handle);
+            assert_eq!(samples.len(), 2);
+            assert_eq!(samples[1].touching, 0);
+
+            ink_stylus_set_canvas_sink(handle, None, ptr::null_mut());
+            ink_stylus_set_uinput_enabled(handle, true);
+            ink_stylus_free(handle);
         }
     }
 

@@ -5,6 +5,7 @@
 #include <cstring>
 
 static_assert(sizeof(InkPenSample) == 32, "InkPenSample wire layout changed");
+static_assert(offsetof(InkPenSample, hovering) == 23, "InkPenSample hover field moved");
 static_assert(offsetof(InkPenSample, timestamp_ns) == 24, "InkPenSample padding changed");
 
 namespace {
@@ -67,7 +68,7 @@ QByteArray encodePenSample(const InkPenSample &s)
     appendU8(out, s.tool);
     appendU8(out, s.touching);
     appendU8(out, s.button_pressed);
-    out.append(char(0)); // reserve the struct's padding byte for field alignment
+    appendU8(out, s.hovering);
     appendU64(out, s.timestamp_ns);
     return out;
 }
@@ -87,6 +88,16 @@ QByteArray encodeStatus(quint8 code)
     out.reserve(2);
     appendU8(out, TypeStatus);
     appendU8(out, code);
+    return out;
+}
+
+QByteArray encodeHoverConfig(quint8 style, bool always)
+{
+    QByteArray out;
+    out.reserve(3);
+    appendU8(out, TypeHoverConfig);
+    appendU8(out, style);
+    appendU8(out, always ? 1 : 0);
     return out;
 }
 
@@ -207,6 +218,7 @@ void CanvasIpc::onSocketConnected()
     if (!m_socket) return;
     if (m_clientReady.load(std::memory_order_acquire)) return;
     m_socket->write(CanvasProtocol::encodeHello());
+    m_socket->write(CanvasProtocol::encodeHoverConfig(m_hoverStyle, m_hoverAlways));
     m_socket->flush();
     dropPending();
     m_txLastTool = 0;
@@ -256,6 +268,17 @@ void CanvasIpc::sendToolCommand(quint8 tool)
     if (!m_clientReady.load(std::memory_order_acquire) || !m_socket) return;
     m_socket->write(CanvasProtocol::encodeToolCommand(tool));
     if (m_socket->bytesToWrite() > 0) m_socket->flush();
+}
+
+void CanvasIpc::setHoverConfig(quint8 style, bool always)
+{
+    m_hoverStyle = style;
+    m_hoverAlways = always;
+    if (m_clientReady.load(std::memory_order_acquire) && m_socket
+        && m_socket->state() == QLocalSocket::ConnectedState) {
+        m_socket->write(CanvasProtocol::encodeHoverConfig(m_hoverStyle, m_hoverAlways));
+        if (m_socket->bytesToWrite() > 0) m_socket->flush();
+    }
 }
 
 void CanvasIpc::drainSamples()

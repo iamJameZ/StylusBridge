@@ -16,14 +16,14 @@ import java.io.OutputStream
  */
 class TouchListener(
     private val sink: PacketSink,
-    private val stylusOnly: Boolean = false,
+    private val stylusOnly: Boolean = true,
 ) : View.OnTouchListener, View.OnGenericMotionListener {
 
     private var samples = FloatArray(7 * 64)
     private var activePointerId = NO_POINTER
 
     /** Convenience for JVM tests and the Kotlin fallback sink. */
-    constructor(output: OutputStream, stylusOnly: Boolean = false) : this(
+    constructor(output: OutputStream, stylusOnly: Boolean = true) : this(
         OutputStreamPacketSink(output), stylusOnly
     )
 
@@ -133,7 +133,7 @@ class TouchListener(
         toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
 
     private fun isAllowed(toolType: Int) =
-        toolType != TOOL_TYPE_PALM && !(stylusOnly && toolType == MotionEvent.TOOL_TYPE_FINGER)
+        if (stylusOnly) isPen(toolType) else toolType != TOOL_TYPE_PALM
 
     /** Packs all historical samples plus the current one into a single buffer. */
     private fun send(view: View, event: MotionEvent, index: Int, action: Int) {

@@ -1766,6 +1766,60 @@ impl App {
         }
     }
 
+    fn show_stylus_hover(&self, ctx: &Context) {
+        if self.home.open
+            || self.dialog.is_some()
+            || self.files.is_some()
+            || self.presented().is_some()
+        {
+            return;
+        }
+        let Some(link) = self.stylusbridge.as_ref() else {
+            return;
+        };
+        let Some((pos, tool)) = link.hover_indicator() else {
+            return;
+        };
+        let (style, _) = link.hover_config();
+        let accent = if tool == 2 {
+            egui::Color32::from_rgb(0xff, 0x6b, 0x4a)
+        } else {
+            crate::ui::accent(self.prefs.dark)
+        };
+        let halo = if self.prefs.dark {
+            egui::Color32::from_black_alpha(190)
+        } else {
+            egui::Color32::from_white_alpha(210)
+        };
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("stylus hover indicator"));
+        let painter = ctx.layer_painter(layer);
+        match style {
+            1 => {
+                painter.circle_stroke(pos, 10.0, egui::Stroke::new(3.5, halo));
+                painter.circle_stroke(pos, 10.0, egui::Stroke::new(1.5, accent));
+            }
+            2 => {
+                painter.circle_filled(pos, 7.5, halo);
+                painter.circle_filled(pos, 5.5, accent);
+            }
+            3 => {
+                let cross = |stroke: egui::Stroke| {
+                    painter.line_segment([egui::pos2(pos.x - 13.0, pos.y), egui::pos2(pos.x + 13.0, pos.y)], stroke);
+                    painter.line_segment([egui::pos2(pos.x, pos.y - 13.0), egui::pos2(pos.x, pos.y + 13.0)], stroke);
+                };
+                cross(egui::Stroke::new(4.5, halo));
+                cross(egui::Stroke::new(1.5, accent));
+                painter.circle_filled(pos, 4.5, halo);
+                painter.circle_filled(pos, 3.0, accent);
+            }
+            _ => {
+                painter.circle_stroke(pos, 10.0, egui::Stroke::new(3.5, halo));
+                painter.circle_stroke(pos, 10.0, egui::Stroke::new(1.5, accent));
+                painter.circle_filled(pos, 2.0, accent);
+            }
+        }
+    }
+
     pub fn set_arrows(&mut self, t: ArrowType) {
         self.ed.style.arrow = t;
         self.ed.restyle(|e| {
@@ -1927,6 +1981,7 @@ impl eframe::App for App {
             self.show_panels(&ctx);
         }
         self.show_files(&ctx);
+        self.show_stylus_hover(&ctx);
         if self.home.open && !self.ed.elements().is_empty() {
             // a picture that was dropped, or a diagram
             self.home.open = false;

@@ -92,6 +92,7 @@ pub struct PenSample {
     pub tool: u8,
     pub touching: bool,
     pub button_pressed: bool,
+    pub hovering: bool,
     pub timestamp_ns: u64,
 }
 
@@ -315,6 +316,7 @@ impl StylusEngine {
                 tool: target_tool as u8,
                 touching: is_touching,
                 button_pressed: is_button_pressed,
+                hovering: !is_touching && self.is_pen_active,
                 timestamp_ns: now,
             });
         } else {
@@ -395,6 +397,7 @@ impl StylusEngine {
         if let Some(sample) = &mut self.last_sample {
             sample.touching = false;
             sample.button_pressed = false;
+            sample.hovering = false;
             sample.pressure = 0.0;
             sample.timestamp_ns = monotonic_ns();
         }
@@ -603,6 +606,7 @@ mod tests {
         assert_eq!(sample.tool, 1);
         assert!(sample.touching);
         assert!(!sample.button_pressed);
+        assert!(!sample.hovering);
         assert!(sample.timestamp_ns > 0);
 
         let eraser = s.on_event(&ev(ACTION_MOVE, 4, 1234, 5678, 0.25)).unwrap();
@@ -617,7 +621,13 @@ mod tests {
         s.on_event(&ev(ACTION_UP, 4, 1234, 5678, 0.0));
         let sample = s.last_sample().unwrap();
         assert!(!sample.touching);
+        assert!(sample.hovering);
         assert_eq!(sample.pressure, 0.0);
+
+        let hover = s.on_event(&ev(ACTION_HOVER_MOVE, 2, 1000, 2000, 0.0)).unwrap();
+        let sample = s.last_sample().unwrap();
+        assert!(!sample.touching && sample.hovering);
+        assert_eq!(Some(sample.x), last_value(&hover, ET_ABSOLUTE, EC_ABSOLUTE_X));
     }
 
     #[test]
@@ -629,6 +639,7 @@ mod tests {
         let sample = s.last_sample().unwrap();
         assert!(!sample.touching);
         assert!(!sample.button_pressed);
+        assert!(!sample.hovering);
         assert_eq!(sample.pressure, 0.0);
     }
 

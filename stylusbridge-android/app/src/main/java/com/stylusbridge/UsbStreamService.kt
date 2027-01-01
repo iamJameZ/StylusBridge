@@ -53,7 +53,7 @@ object UsbStreamService {
 
             // Read preference once at connection time — not per-event
             val stylusOnly = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-                .getBoolean("stylus_only", false)
+                .getBoolean("stylus_only", true)
             currentListener = TouchListener(queue.sink, stylusOnly)
             queue.clear()
 

@@ -164,6 +164,9 @@ strict order.
   Set `PR_SET_PDEATHSIG` in companion mode so parent death cannot orphan it.
 - In companion mode, skip single-instance locks, AppImage helpers, and update
   checks so StylusBridge fully owns the child lifecycle.
+- In Canvas mode suspend `/dev/uinput` (`ink_stylus_set_uinput_enabled(false)`)
+  so pen input is exclusive to the whiteboard, and re-enable it on close,
+  companion crash, failed launch, or before returning to tablet mode.
 
 **Tests that catch it:** `stylusbridge-core` canvas sink tests (layout, exact
 mapped values, null/unregister/idempotence, concurrent registration), desktop

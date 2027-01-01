@@ -38,6 +38,7 @@ typedef struct InkPenSample {
     uint8_t tool;           /* 1 = pen, 2 = eraser */
     uint8_t touching;       /* 0 or 1 */
     uint8_t button_pressed;
+    uint8_t hovering;       /* 1 while stylus is in hover proximity */
     uint64_t timestamp_ns;
 } InkPenSample;
 
@@ -45,6 +46,8 @@ typedef void (*InkPenSampleCb)(void* ctx, const InkPenSample* sample);
 /* Idempotent; cb == NULL unregisters; NULL handle is a no-op. The callback is
  * invoked with the core handle locked and must not block. */
 void ink_stylus_set_canvas_sink(InkStylus* handle, InkPenSampleCb cb, void* ctx);
+/* When disabled, pen frames are only delivered to the canvas sink (no uinput writes). */
+void ink_stylus_set_uinput_enabled(InkStylus* handle, bool enabled);
 
 void ink_stylus_set_target_screen(InkStylus* handle, int32_t x, int32_t y, int32_t w, int32_t h);
 void ink_stylus_set_total_geometry(InkStylus* handle, int32_t x, int32_t y, int32_t w, int32_t h);

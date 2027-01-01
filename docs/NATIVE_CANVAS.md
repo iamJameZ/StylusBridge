@@ -42,29 +42,38 @@ companion's lifecycle.
 ```
 Android 22B PenPacket
   → stylusbridge-core (decode, geometry map, pressure LUT, StylusEngine)
-      ├─ uinput setup: /dev/uinput frame (tablet mode, system-wide)
-      └─ InkPenSample callback (only when registered)
+      ├─ Tablet mode: /dev/uinput frame (system-wide pointer)
+      └─ Canvas mode (canvas open): uinput suspended; InkPenSample callback only
            → CanvasIpc callback thread: bounded 4096-entry lock-free ring
            → Qt GUI timer drains ring → QLocalSocket (Little-endian frames)
            → excalidraw-rs companion (--stylusbridge <sock>)
            → reader thread wakes egui (request_repaint) on incoming bytes
-           → StylusBridgeLink::handle_input: filter OS pointer on the canvas
-             surface (egui layer-aware so panels/home remain mouse-usable),
+           → StylusBridgeLink::handle_input: map pen onto canvas surface only,
              inject egui::Event::Touch{force} + PointerMoved/PointerButton
            → tiny-skia cached stroke rendering
 ```
 
+### Exclusive Canvas input
+
+While the native canvas is open, `Backend` calls
+`ink_stylus_set_uinput_enabled(handle, false)`: the virtual tablet no longer
+writes `/dev/uinput`, so the stylus does not move the system cursor or click
+other applications. Samples go only to the companion over IPC, and synthetic
+events are injected only when the mapped point is over the whiteboard surface
+(not toolbars/panels). Closing the canvas, a companion exit/crash, or a failed
+launch re-enables `/dev/uinput`, restores normal geometry, and releases the
+pen so tablet mode resumes unchanged.
+
 ### Double-input rule
 
-In Canvas mode the pen still drives `/dev/uinput` (so tablet mode works
-unchanged). To avoid duplicate strokes or pointer jitter, the companion filters
+In Canvas mode the pen is exclusive to the whiteboard: `/dev/uinput` is
+disabled while the companion is active, and the companion also filters
 OS-origin `PointerMoved`, `PointerButton`, `Touch`, and `PointerGone` events
-whose position falls on the canvas surface (inside the drawable rect and not
-over an egui foreground layer) while the IPC link is active. Scroll/zoom events,
-home/dialog screens, and pointer events over toolbars/panels still pass through,
-so the UI remains mouse-usable. A dedicated socket reader thread wakes the idle
-egui window with `request_repaint()` when data arrives, so IPC is never stuck
-waiting for an unrelated repaint.
+whose position falls on the canvas surface while the IPC link is active (so a
+mouse cannot duplicate strokes; panels/home/dialogs and scroll/zoom remain
+mouse-usable). A dedicated socket reader thread wakes the idle egui window with
+`request_repaint()` when data arrives, so IPC is never stuck waiting for an
+unrelated repaint.
 
 ### Coordinate mapping
 
@@ -77,6 +86,23 @@ onto its current canvas drawable rect (`canvas.rect`), so every part of the
 tablet surface reaches the drawing widget. OS pointer events on the canvas
 surface are filtered while the IPC link is active so they cannot draw duplicate
 strokes; toolbars and panels remain mouse-usable via egui layer hit-testing.
+
+### Hover indicator
+
+While the stylus is in proximity (hovering, not touching), `InkPenSample.hovering`
+is set and the companion draws an indicator at the mapped canvas position
+(`App::show_stylus_hover`). The ring uses the accent color for pen and orange for
+eraser, and clears on touch-down, hover exit/lift, canvas disconnect, or when
+the mapped point leaves the canvas surface.
+
+Settings → **Hover Indicator** offers four designs (`Ring + dot`, `Ring`, `Dot`,
+`Crosshair`) plus **Keep visible while writing** (keeps the indicator visible
+during touch/drawing). Choices are stored in QSettings (`hoverStyle`,
+`hoverAlwaysShow`) and sent live to the companion as `HoverConfig`:
+
+| Message | Wire format | Direction |
+|---|---|---|
+| `HoverConfig` | `uint8 type = 4` + `uint8 style` (0–3) + `uint8 always` (0/1) | Qt → child |
 
 ### Tool bridging
 
@@ -98,10 +124,12 @@ little-endian; fixed-size messages need no length prefix.
 | `Status` | `uint8 type = 3` + `uint8 code` (1 ready, 2 active, 3 error) | child → Qt |
 
 `InkPenSample` is `#[repr(C)]`/C-compatible and `sizeof == 32`,
-`offsetof(timestamp_ns) == 24` (the one byte of struct padding after
-`button_pressed` is serialized explicitly as zero). Fields: `int32 x, y; float
-pressure; int32 tilt_x, tilt_y; uint8 tool, touching, button_pressed;
-uint64 timestamp_ns`.
+`offsetof(timestamp_ns) == 24`. Fields: `int32 x, y; float pressure; int32
+tilt_x, tilt_y; uint8 tool, touching, button_pressed, hovering; uint64
+timestamp_ns`. `hovering` is 1 while the stylus is in hover proximity (not
+touching) and drives the on-canvas hover indicator ring at the mapped stylus
+position (accent ring for pen, orange for eraser); touching or leaving
+proximity clears it.
 
 ### Backpressure
 

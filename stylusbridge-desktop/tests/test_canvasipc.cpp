@@ -31,6 +31,7 @@ static InkPenSample sample(qint32 x, qint32 y, float pressure, quint8 tool, bool
     s.tool = tool;
     s.touching = touching ? 1 : 0;
     s.button_pressed = 0;
+    s.hovering = 1;
     s.timestamp_ns = 0x0102030405060708ULL;
     return s;
 }
@@ -52,6 +53,8 @@ void TestCanvasIpc::protocolEncoding()
     QCOMPARE(CanvasProtocol::encodeHello(), QByteArray("SBCS\x01\x00", 6));
     QCOMPARE(CanvasProtocol::encodeToolCommand(CanvasProtocol::ToolEraser), QByteArray("\x02\x02", 2));
     QCOMPARE(CanvasProtocol::encodeStatus(CanvasProtocol::StatusReady), QByteArray("\x03\x01", 2));
+    QCOMPARE(CanvasProtocol::encodeHoverConfig(2, true), QByteArray("\x04\x02\x01", 3));
+    QCOMPARE(CanvasProtocol::encodeHoverConfig(3, false), QByteArray("\x04\x03\x00", 3));
 
     const InkPenSample s = sample(0x01020304, -2, 0.5f, 2, true);
     const QByteArray bytes = CanvasProtocol::encodePenSample(s);
@@ -65,7 +68,7 @@ void TestCanvasIpc::protocolEncoding()
     QCOMPARE(static_cast<quint8>(bytes[21]), 2);
     QCOMPARE(static_cast<quint8>(bytes[22]), 1);
     QCOMPARE(static_cast<quint8>(bytes[23]), 0);
-    QCOMPARE(static_cast<quint8>(bytes[24]), 0);
+    QCOMPARE(static_cast<quint8>(bytes[24]), 1);
     QCOMPARE(bytes.mid(25, 8), QByteArray("\x08\x07\x06\x05\x04\x03\x02\x01", 8));
 }
 
@@ -76,6 +79,7 @@ void TestCanvasIpc::clientHandshakeAndSamples()
     const QString path = dir.filePath("canvas.sock");
 
     CanvasIpc ipc;
+    ipc.setHoverConfig(1, true);
     QString error;
     QVERIFY2(ipc.listen(path, &error), qPrintable(error));
     QVERIFY(QFile::exists(path));
@@ -86,8 +90,8 @@ void TestCanvasIpc::clientHandshakeAndSamples()
     QVERIFY(client.waitForConnected(3000));
     QTRY_COMPARE(connectedSpy.count(), 1);
 
-    QByteArray hello = readAtLeast(client, 6);
-    QCOMPARE(hello, QByteArray("SBCS\x01\x00", 6));
+    QByteArray hello = readAtLeast(client, 9);
+    QCOMPARE(hello, QByteArray("SBCS\x01\x00\x04\x01\x01", 9));
 
     ipc.pushSample(sample(1234, 5678, 0.75f, 1, true));
     QByteArray first = readAtLeast(client, 35);
@@ -106,6 +110,9 @@ void TestCanvasIpc::clientHandshakeAndSamples()
     QCOMPARE(static_cast<quint8>(second[33]), CanvasProtocol::TypeToolCommand);
     QCOMPARE(static_cast<quint8>(second[34]), CanvasProtocol::ToolRestore);
 
+    ipc.setHoverConfig(3, false);
+    QCOMPARE(readAtLeast(client, 3), QByteArray("\x04\x03\x00", 3));
+
     ipc.closeServer();
     QVERIFY(!QFile::exists(path));
 }
@@ -119,7 +126,7 @@ void TestCanvasIpc::statusMessagesFromCompanion()
     QSignalSpy statusSpy(&ipc, &CanvasIpc::statusChanged);
     client.connectToServer(dir.filePath("status.sock"));
     QVERIFY(client.waitForConnected(3000));
-    QCOMPARE(readAtLeast(client, 6).size(), 6); // Hello
+    QCOMPARE(readAtLeast(client, 9).size(), 9); // Hello + HoverConfig
     client.write(CanvasProtocol::encodeStatus(CanvasProtocol::StatusReady));
     client.write(CanvasProtocol::encodeStatus(CanvasProtocol::StatusActive));
     QVERIFY(client.waitForBytesWritten(3000));
@@ -138,8 +145,8 @@ void TestCanvasIpc::backpressureDropsInsteadOfGrowing()
     client.connectToServer(dir.filePath("drop.sock"));
     QVERIFY(client.waitForConnected(3000));
     QTRY_COMPARE(connectedSpy.count(), 1);
-    QByteArray hello = readAtLeast(client, 6);
-    QCOMPARE(hello.size(), 6);
+    QByteArray hello = readAtLeast(client, 9);
+    QCOMPARE(hello.size(), 9);
 
     // Push more than the ring can hold in one turn of the event loop.
     for (int i = 0; i < static_cast<int>(CanvasIpc::RingSize) + 100; ++i) {

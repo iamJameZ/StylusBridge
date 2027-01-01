@@ -61,6 +61,8 @@ class Backend : public QObject
     Q_PROPERTY(QString inputError READ inputError NOTIFY inputErrorChanged)
     Q_PROPERTY(bool canvasRunning READ isCanvasRunning NOTIFY canvasRunningChanged)
     Q_PROPERTY(QString canvasError READ canvasError NOTIFY canvasErrorChanged)
+    Q_PROPERTY(int hoverStyle READ hoverStyle WRITE setHoverStyle NOTIFY settingsChanged)
+    Q_PROPERTY(bool hoverAlwaysShow READ hoverAlwaysShow WRITE setHoverAlwaysShow NOTIFY settingsChanged)
 
 
 public:
@@ -101,6 +103,10 @@ public:
     QString inputError() const { return m_inputError; }
     bool isCanvasRunning() const;
     QString canvasError() const { return m_canvasError; }
+    int hoverStyle() const { return m_hoverStyle; }
+    bool hoverAlwaysShow() const { return m_hoverAlwaysShow; }
+    Q_INVOKABLE void setHoverStyle(int style);
+    Q_INVOKABLE void setHoverAlwaysShow(bool always);
     Q_INVOKABLE void toggleCanvas();
     Q_INVOKABLE void openCanvasFile(const QString &path);
 
@@ -224,6 +230,8 @@ private:
     CanvasLauncher *m_canvasLauncher = nullptr;
     QString m_canvasError;
     bool m_canvasActive = false;
+    int m_hoverStyle = 0;
+    bool m_hoverAlwaysShow = false;
     void startCanvas(const QString &initialFile);
     void stopCanvas();
     void cleanupCanvas();
