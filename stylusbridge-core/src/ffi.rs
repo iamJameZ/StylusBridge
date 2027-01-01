@@ -1,21 +1,67 @@
 //! C ABI for the Qt/C++20 desktop client. Generate a header with cbindgen or
 //! use the checked-in `stylusbridge-desktop/inkbridge.h`.
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 use std::sync::{Mutex, MutexGuard};
 
 use crate::crypto::{pc_proof, tablet_proof, MAC_SIZE, NONCE_SIZE};
 use crate::geometry::Rect;
 use crate::pressure::{Point, PressureCurve, POINT_COUNT};
-use crate::stylus::{PenButton, StylusEngine};
+use crate::stylus::{PenButton, PenSample, StylusEngine};
 use crate::uinput::{Frame, UinputWriter};
 use crate::wire::{Decoded, PacketDecoder};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct InkPenSample {
+    pub x: i32,
+    pub y: i32,
+    pub pressure: f32,
+    pub tilt_x: i32,
+    pub tilt_y: i32,
+    pub tool: u8,
+    pub touching: u8,
+    pub button_pressed: u8,
+    pub timestamp_ns: u64,
+}
+
+impl From<PenSample> for InkPenSample {
+    fn from(s: PenSample) -> Self {
+        Self {
+            x: s.x,
+            y: s.y,
+            pressure: s.pressure,
+            tilt_x: s.tilt_x,
+            tilt_y: s.tilt_y,
+            tool: s.tool,
+            touching: u8::from(s.touching),
+            button_pressed: u8::from(s.button_pressed),
+            timestamp_ns: s.timestamp_ns,
+        }
+    }
+}
+
+pub type InkPenSampleCb = Option<unsafe extern "C" fn(ctx: *mut c_void, sample: *const InkPenSample)>;
+
+struct CanvasSink {
+    cb: unsafe extern "C" fn(ctx: *mut c_void, sample: *const InkPenSample),
+    ctx: usize,
+}
 
 struct Inner {
     engine: StylusEngine,
     writer: UinputWriter,
     decoder: PacketDecoder,
+    canvas_sink: Option<CanvasSink>,
+}
+
+fn emit_sample(sink: &Option<CanvasSink>, sample: Option<PenSample>) {
+    let (Some(sink), Some(sample)) = (sink, sample) else {
+        return;
+    };
+    let out = InkPenSample::from(sample);
+    unsafe { (sink.cb)(sink.ctx as *mut c_void, &out as *const InkPenSample) };
 }
 
 pub struct InkStylus {
@@ -43,6 +89,7 @@ impl InkStylus {
                 engine,
                 writer: UinputWriter::new(),
                 decoder: PacketDecoder::new(),
+                canvas_sink: None,
             }),
         }
     }
@@ -118,7 +165,10 @@ pub unsafe extern "C" fn ink_stylus_destroy_uinput(handle: *mut InkStylus) {
     let _ = with_inner(handle, |inner| {
         inner.writer.destroy();
         inner.engine.set_ready(false);
-        let _ = inner.engine.release_pen();
+        let frame = inner.engine.release_pen();
+        if frame.is_some() {
+            emit_sample(&inner.canvas_sink, inner.engine.last_sample());
+        }
     });
 }
 
@@ -140,6 +190,7 @@ pub unsafe extern "C" fn ink_stylus_feed(
             engine,
             writer,
             decoder,
+            canvas_sink,
         } = inner;
         let mut result: c_int = 0;
         let mut write_error = false;
@@ -153,6 +204,7 @@ pub unsafe extern "C" fn ink_stylus_feed(
             }
             Decoded::Event(event) => {
                 if let Some(frame) = engine.on_event(&event) {
+                    emit_sample(canvas_sink, engine.last_sample());
                     if writer.write_frame(frame.as_slice()).is_err() {
                         write_error = true;
                     }
@@ -181,6 +233,9 @@ pub unsafe extern "C" fn ink_stylus_note_stream_alive(handle: *mut InkStylus) {
 pub unsafe extern "C" fn ink_stylus_release_pen(handle: *mut InkStylus) {
     let _ = with_inner(handle, |inner| {
         let frame = inner.engine.release_pen();
+        if frame.is_some() {
+            emit_sample(&inner.canvas_sink, inner.engine.last_sample());
+        }
         let _ = inner.flush(frame);
     });
 }
@@ -189,6 +244,9 @@ pub unsafe extern "C" fn ink_stylus_release_pen(handle: *mut InkStylus) {
 pub unsafe extern "C" fn ink_stylus_watchdog_tick(handle: *mut InkStylus) {
     let _ = with_inner(handle, |inner| {
         let frame = inner.engine.watchdog_tick();
+        if frame.is_some() {
+            emit_sample(&inner.canvas_sink, inner.engine.last_sample());
+        }
         let _ = inner.flush(frame);
     });
 }
@@ -310,6 +368,23 @@ pub unsafe extern "C" fn ink_stylus_reset_decoder(handle: *mut InkStylus) {
     });
 }
 
+/// Registers the per-sample canvas callback. Pass null `cb` to unregister; a
+/// null handle is a no-op. The callback runs while the handle lock is held and
+/// must not block or call back into the core.
+#[no_mangle]
+pub unsafe extern "C" fn ink_stylus_set_canvas_sink(
+    handle: *mut InkStylus,
+    cb: InkPenSampleCb,
+    ctx: *mut c_void,
+) {
+    let _ = with_inner(handle, |inner| {
+        inner.canvas_sink = cb.map(|cb| CanvasSink {
+            cb,
+            ctx: ctx as usize,
+        });
+    });
+}
+
 /// Wi-Fi handshake v2 helpers for parity tests with Qt's HMAC implementation.
 #[no_mangle]
 pub unsafe extern "C" fn ink_pc_proof(
@@ -404,5 +479,158 @@ mod tests {
             thread.join().unwrap();
         }
         unsafe { ink_stylus_free(handle) };
+    }
+
+    #[test]
+    fn ink_pen_sample_layout_is_32_bytes() {
+        assert_eq!(std::mem::size_of::<InkPenSample>(), 32);
+        assert_eq!(std::mem::offset_of!(InkPenSample, timestamp_ns), 24);
+    }
+
+    unsafe extern "C" fn collect_sample(ctx: *mut c_void, sample: *const InkPenSample) {
+        unsafe {
+            let out = &mut *(ctx as *mut Vec<InkPenSample>);
+            out.push(*sample);
+        }
+    }
+
+    #[test]
+    fn canvas_sink_receives_mapped_sample_values() {
+        let handle = ink_stylus_new();
+        unsafe {
+            let mut inner = (*handle).inner.lock().unwrap();
+            inner.engine.set_ready(true);
+            inner.engine.set_target_screen(Rect { x: 0, y: 0, width: 1920, height: 1080 });
+            inner.engine.set_total_desktop(Rect { x: 0, y: 0, width: 1920, height: 1080 });
+            inner.engine.set_input_resolution(32767, 32767);
+            drop(inner);
+
+            let mut samples: Vec<InkPenSample> = Vec::new();
+            ink_stylus_set_canvas_sink(
+                handle,
+                Some(collect_sample),
+                &mut samples as *mut Vec<InkPenSample> as *mut c_void,
+            );
+            let packet = PenPacket {
+                tool_type: 2,
+                action: 2,
+                x: 100,
+                y: 200,
+                pressure: 2048,
+                tilt_x: 10,
+                tilt_y: -10,
+            }
+            .to_bytes();
+            ink_stylus_feed(handle, packet.as_ptr(), packet.len());
+            assert_eq!(samples.len(), 1);
+            let s = samples[0];
+            let expected_x = (100.0 / 32767.0 * 65535.0) as i32;
+            let expected_y = (200.0 / 32767.0 * 65535.0) as i32;
+            assert_eq!(s.x, expected_x);
+            assert_eq!(s.y, expected_y);
+            let expected_p = crate::pressure::PressureLut::from_curve(&PressureCurve::linear())
+                .evaluate_float(0.5) as f32
+                / 65535.0;
+            assert!((s.pressure - expected_p).abs() < 1e-6);
+            assert_eq!(s.tilt_x, 10);
+            assert_eq!(s.tilt_y, -10);
+            assert_eq!(s.tool, 1);
+            assert_eq!(s.touching, 1);
+            assert_eq!(s.button_pressed, 0);
+            assert!(s.timestamp_ns > 0);
+
+            // Release lifts the canvas even without another wire event.
+            ink_stylus_release_pen(handle);
+            assert_eq!(samples.len(), 2);
+            assert_eq!(samples[1].touching, 0);
+            assert_eq!(samples[1].pressure, 0.0);
+
+            // Unregistering stops delivery.
+            ink_stylus_set_canvas_sink(handle, None, ptr::null_mut());
+            ink_stylus_feed(handle, packet.as_ptr(), packet.len());
+            assert_eq!(samples.len(), 2);
+
+            // Repeated register is idempotent; null handle is safe.
+            ink_stylus_set_canvas_sink(
+                handle,
+                Some(collect_sample),
+                &mut samples as *mut Vec<InkPenSample> as *mut c_void,
+            );
+            ink_stylus_set_canvas_sink(
+                handle,
+                Some(collect_sample),
+                &mut samples as *mut Vec<InkPenSample> as *mut c_void,
+            );
+            ink_stylus_feed(handle, packet.as_ptr(), packet.len());
+            assert_eq!(samples.len(), 3);
+            ink_stylus_set_canvas_sink(ptr::null_mut(), Some(collect_sample), ptr::null_mut());
+        }
+        unsafe { ink_stylus_free(handle) };
+    }
+
+    unsafe extern "C" fn count_sample(ctx: *mut c_void, _sample: *const InkPenSample) {
+        unsafe {
+            (*(ctx as *const std::sync::atomic::AtomicUsize))
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn canvas_sink_registration_is_serialized_with_feed() {
+        let handle = ink_stylus_new();
+        unsafe {
+            (*handle).inner.lock().unwrap().engine.set_ready(true);
+        }
+        let addr = handle as usize;
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let ctx = &count as *const std::sync::atomic::AtomicUsize as usize;
+        let packet = PenPacket {
+            tool_type: 2,
+            action: 2,
+            x: 500,
+            y: 600,
+            pressure: 2048,
+            tilt_x: 0,
+            tilt_y: 0,
+        }
+        .to_bytes();
+
+        unsafe {
+            ink_stylus_set_canvas_sink(handle, Some(count_sample), ctx as *mut c_void);
+            ink_stylus_feed(handle, packet.as_ptr(), packet.len());
+        }
+        assert!(count.load(std::sync::atomic::Ordering::Relaxed) > 0);
+
+        let mut threads = Vec::new();
+        for t in 0..4i32 {
+            let packet = packet;
+            threads.push(std::thread::spawn(move || {
+                let h = addr as *mut InkStylus;
+                for i in 0..1000 {
+                    unsafe {
+                        match (t + i) % 4 {
+                            0 => {
+                                ink_stylus_feed(h, packet.as_ptr(), packet.len());
+                            }
+                            1 => ink_stylus_watchdog_tick(h),
+                            2 => ink_stylus_set_canvas_sink(
+                                h,
+                                Some(count_sample),
+                                ctx as *mut c_void,
+                            ),
+                            _ => ink_stylus_set_canvas_sink(h, None, ptr::null_mut()),
+                        }
+                    }
+                }
+            }));
+        }
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert!(count.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        unsafe {
+            ink_stylus_set_canvas_sink(handle, None, ptr::null_mut());
+            ink_stylus_free(handle);
+        }
     }
 }

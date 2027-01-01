@@ -489,6 +489,47 @@ ApplicationWindow {
                     onClicked: backend.toggleBluetooth()
                 }
 
+                Button {
+                    id: canvasBtn
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 44
+                    text: backend.canvasRunning ? "Close Native Canvas" : "Open Native Canvas"
+
+                    property color canvasCol: accentCol
+                    property color baseColor: backend.canvasRunning ? errorCol : canvasCol
+                    property color hoverColor: backend.canvasRunning ? Qt.darker(errorCol, 1.1) : Qt.darker(canvasCol, 1.1)
+
+                    contentItem: Text {
+                        text: parent.text
+                        font.weight: Font.DemiBold
+                        font.pixelSize: 13
+                        color: "white"
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    background: Rectangle {
+                        color: parent.down ? Qt.darker(parent.baseColor, 1.2) :
+                            (parent.hovered ? parent.hoverColor : parent.baseColor)
+                        radius: 10
+                        Behavior on color { ColorAnimation { duration: animDuration } }
+                    }
+
+                    scale: down ? 0.97 : 1.0
+                    Behavior on scale { NumberAnimation { duration: 100 } }
+
+                    onClicked: backend.toggleCanvas()
+                }
+
+                Label {
+                    visible: backend.canvasError !== ""
+                    Layout.fillWidth: true
+                    text: backend.canvasError
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: 11
+                    color: errorCol
+                }
+
                 Item { Layout.fillHeight: true }
                 
                 // ============================

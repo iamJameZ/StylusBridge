@@ -29,6 +29,23 @@ void ink_stylus_release_pen(InkStylus* handle);
 void ink_stylus_watchdog_tick(InkStylus* handle);
 void ink_stylus_reset_decoder(InkStylus* handle);
 
+/* Mapped sample for the native canvas companion. x/y are the same 0..65535
+ * absolute values placed in uinput ABS_X/ABS_Y; pressure is post-curve, 0..1. */
+typedef struct InkPenSample {
+    int32_t x, y;
+    float pressure;
+    int32_t tilt_x, tilt_y;
+    uint8_t tool;           /* 1 = pen, 2 = eraser */
+    uint8_t touching;       /* 0 or 1 */
+    uint8_t button_pressed;
+    uint64_t timestamp_ns;
+} InkPenSample;
+
+typedef void (*InkPenSampleCb)(void* ctx, const InkPenSample* sample);
+/* Idempotent; cb == NULL unregisters; NULL handle is a no-op. The callback is
+ * invoked with the core handle locked and must not block. */
+void ink_stylus_set_canvas_sink(InkStylus* handle, InkPenSampleCb cb, void* ctx);
+
 void ink_stylus_set_target_screen(InkStylus* handle, int32_t x, int32_t y, int32_t w, int32_t h);
 void ink_stylus_set_total_geometry(InkStylus* handle, int32_t x, int32_t y, int32_t w, int32_t h);
 void ink_stylus_set_input_resolution(InkStylus* handle, int32_t w, int32_t h);

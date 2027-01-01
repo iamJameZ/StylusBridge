@@ -130,6 +130,47 @@ This document records the critical bug classes found during the Rust-core integr
 
 **Tests that catch it:** bionic undefined-symbol inspection, on-device `adb logcat` check for `dlopen failed.*stylusbridge`, and verifying the `stylusbridge-transport` native thread appears.
 
+## 11. Native canvas callback and QProcess lifecycle
+
+**Risk introduced by the native canvas companion:** `ink_stylus_set_canvas_sink`
+invokes a C++ callback while the Rust core handle mutex is held; the Qt
+companion is a `QProcess` child whose socket and state must be torn down in a
+strict order.
+
+**Rules:**
+- The canvas callback must be O(1) and non-blocking: copy the 32-byte sample
+  into a bounded lock-free ring and return. Never touch Qt objects, allocate,
+  lock a Qt mutex, or wait for the socket inside the callback.
+- Drain/encode the ring only on the Qt GUI thread; enforce the 64 KiB
+  `bytesToWrite()` high-water mark and drop samples instead of blocking.
+- Serialize the wire layout explicitly (little-endian fields; 32-byte struct
+  with padding explicitly emitted) and `static_assert` size/offsetof.
+- Register one sink callback guarded by the existing core mutex; unregister it
+  (`ink_stylus_set_canvas_sink(handle, nullptr, nullptr)`) before stopping the
+  companion or freeing the core.
+- Shutdown order: unregister sink → stop producers → join watchdog → stop/terminate
+  child (`CanvasLauncher::stop`) and close `QLocalServer`/remove socket →
+  `ink_stylus_free` → delete mirrors. Disconnect Qt signals before destructor
+  teardown to avoid re-entrant callbacks.
+- If the transport drops mid-stroke (`release_pen`/watchdog lift), emit a
+  `touching = false` sample so the companion releases the gesture; the
+  companion also restores the previous tool on socket disconnect.
+- Keep the OS-event filter inside the companion (drop OS pointer events on the
+  canvas surface while the IPC link is active, using egui layer hit-testing so
+  panels/home/dialogs remain mouse-usable; keep wheel/zoom events) so uinput
+  and IPC never draw duplicate strokes.
+- Wake the idle companion on socket data from a reader thread
+  (`ctx.request_repaint()`); never rely on the window repainting on its own.
+  Set `PR_SET_PDEATHSIG` in companion mode so parent death cannot orphan it.
+- In companion mode, skip single-instance locks, AppImage helpers, and update
+  checks so StylusBridge fully owns the child lifecycle.
+
+**Tests that catch it:** `stylusbridge-core` canvas sink tests (layout, exact
+mapped values, null/unregister/idempotence, concurrent registration), desktop
+`test_canvasipc` (wire bytes, handshake, pressure forwarding, backpressure drop,
+missing-binary error), fork `tests/stylusbridge.rs` (IPC → freedraw pressure
+round-trip and saved `.excalidraw`), plus ASan repeated open/close stress.
+
 ## Testing methods
 
 Run all of these before landing hot-path changes:
@@ -182,4 +223,5 @@ Manual/device checks for JNI and native resources:
 - [ ] Hot-path code does not allocate per sample/event; fallback path remains functional.
 - [ ] JNI array accesses validate bounds; Android target still compiles.
 - [ ] Android `.so` undefined symbols are checked against bionic and the APK was smoke-tested on a device/emulator.
-- [ ] `cargo test`, CTest, and `./gradlew test` pass.
+- [ ] Canvas sink callback stays non-blocking; sink unregistered before shutting down the companion or freeing the core.
+- [ ] `cargo test`, CTest, fork `cargo test`, and `./gradlew test` pass.

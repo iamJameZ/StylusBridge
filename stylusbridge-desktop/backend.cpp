@@ -146,6 +146,17 @@ Backend::Backend(QObject *parent)
     connect(qGuiApp, &QGuiApplication::screenAdded, this, &Backend::refreshScreens, Qt::QueuedConnection);
     connect(qGuiApp, &QGuiApplication::screenRemoved, this, &Backend::refreshScreens, Qt::QueuedConnection);
 
+    m_canvasIpc = new CanvasIpc(this);
+    m_canvasLauncher = new CanvasLauncher(this);
+    m_canvasLauncher->setDarkMode(m_darkMode);
+    connect(m_canvasLauncher, &CanvasLauncher::runningChanged, this, &Backend::onCanvasRunningChanged);
+    connect(m_canvasLauncher, &CanvasLauncher::errorChanged, this, [this](const QString &msg) {
+        if (!msg.isEmpty()) setCanvasError(msg);
+    });
+    connect(m_canvasIpc, &CanvasIpc::errorOccurred, this, [this](const QString &msg) {
+        setCanvasError(msg);
+    });
+
 #ifdef USE_RUST_CORE
     m_rustWatchdogRunning = true;
     m_rustWatchdogThread = std::thread([this] {
@@ -161,6 +172,12 @@ Backend::Backend(QObject *parent)
 }
 
 Backend::~Backend() {
+    // Shutdown order mirrors docs/PRODUCTION_SAFETY.md §2/§4.3:
+    // unregister the canvas sink, stop producers, stop watchdog/canvas, then free the core.
+    if (m_canvasIpc) m_canvasIpc->unregisterSink();
+#ifdef USE_RUST_CORE
+    if (m_rustStylus) ink_stylus_set_canvas_sink(m_rustStylus, nullptr, nullptr);
+#endif
     stopAutoConnect(); // Stop USB capture thread
     if (m_bluetoothServer) {
         m_bluetoothServer->stopServer();
@@ -171,6 +188,17 @@ Backend::~Backend() {
 #ifdef USE_RUST_CORE
     m_rustWatchdogRunning = false;
     if (m_rustWatchdogThread.joinable()) m_rustWatchdogThread.join();
+#endif
+    if (m_canvasLauncher) {
+        QObject::disconnect(m_canvasLauncher, nullptr, this, nullptr);
+        m_canvasLauncher->stop();
+    }
+    if (m_canvasIpc) {
+        QObject::disconnect(m_canvasIpc, nullptr, this, nullptr);
+        m_canvasIpc->unregisterSink();
+        m_canvasIpc->closeServer();
+    }
+#ifdef USE_RUST_CORE
     ink_stylus_free(m_rustStylus);
     m_rustStylus = nullptr;
     setAccessoryRustStylus(nullptr);
@@ -225,12 +253,19 @@ void Backend::setupInputDevice() {
 #ifdef USE_RUST_CORE
 void Backend::syncRustSettings() {
     if (!m_rustStylus) return;
-    if (m_selectedScreen >= 0 && m_selectedScreen < m_screenRects.size()) {
+    const bool hasTarget = m_selectedScreen >= 0 && m_selectedScreen < m_screenRects.size();
+    if (hasTarget) {
         const QRect &target = m_screenRects[m_selectedScreen];
         ink_stylus_set_target_screen(m_rustStylus, target.x(), target.y(), target.width(), target.height());
     }
     QRect total;
-    for (const QRect &r : m_screenRects) total = total.united(r);
+    if (m_canvasActive && hasTarget) {
+        // Canvas mode maps the tablet across exactly one screen; the companion
+        // maps the resulting 0..65535 sample range onto its drawable rect.
+        total = m_screenRects[m_selectedScreen];
+    } else {
+        for (const QRect &r : m_screenRects) total = total.united(r);
+    }
     ink_stylus_set_total_geometry(m_rustStylus, total.x(), total.y(), total.width(), total.height());
     ink_stylus_set_input_resolution(m_rustStylus, 32767, 32767);
     ink_stylus_set_swap_axis(m_rustStylus, m_swapAxis);
@@ -452,7 +487,122 @@ QString Backend::proportionsInfo() const {
 void Backend::setDarkMode(bool dark) {
     m_darkMode = dark;
     m_settings.setValue("darkMode", dark);
+    if (m_canvasLauncher) m_canvasLauncher->setDarkMode(dark);
     emit settingsChanged();
+}
+
+bool Backend::isCanvasRunning() const
+{
+    return m_canvasActive && m_canvasLauncher && m_canvasLauncher->isRunning();
+}
+
+void Backend::setCanvasError(const QString &error)
+{
+    if (m_canvasError == error) return;
+    m_canvasError = error;
+    emit canvasErrorChanged();
+}
+
+void Backend::startCanvas(const QString &initialFile)
+{
+    if (isCanvasRunning()) return;
+    setCanvasError(QString());
+#ifndef USE_RUST_CORE
+    Q_UNUSED(initialFile);
+    setCanvasError("The native canvas requires the Rust core build (USE_RUST_CORE=ON).");
+    return;
+#else
+    if (!m_rustStylus) {
+        setCanvasError("The Rust input core is not initialized.");
+        return;
+    }
+    QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (runtimeDir.isEmpty()) runtimeDir = QDir::tempPath();
+    if (!QDir().mkpath(runtimeDir)) {
+        setCanvasError("Could not prepare the runtime directory for the native canvas.");
+        return;
+    }
+    const QString socketPath = runtimeDir + QStringLiteral("/stylusbridge-canvas-%1.sock")
+        .arg(QCoreApplication::applicationPid());
+    QString error;
+    if (!m_canvasIpc->listen(socketPath, &error)) {
+        setCanvasError(error);
+        return;
+    }
+    m_canvasActive = true;
+    syncRustSettings();
+    m_canvasIpc->registerSink(m_rustStylus);
+    m_canvasLauncher->setDarkMode(m_darkMode);
+    if (!m_canvasLauncher->start(socketPath, initialFile, &error)) {
+        m_canvasActive = false;
+        m_canvasIpc->unregisterSink();
+        m_canvasIpc->closeServer();
+        syncRustSettings();
+        setCanvasError(error);
+        emit canvasRunningChanged();
+        return;
+    }
+    emit canvasRunningChanged();
+#endif
+}
+
+void Backend::cleanupCanvas()
+{
+    const bool wasActive = m_canvasActive;
+    m_canvasActive = false;
+    if (m_canvasIpc) {
+        m_canvasIpc->unregisterSink();
+        m_canvasIpc->disconnectClient();
+        m_canvasIpc->closeServer();
+    }
+#ifdef USE_RUST_CORE
+    if (m_rustStylus) ink_stylus_set_canvas_sink(m_rustStylus, nullptr, nullptr);
+    syncRustSettings();
+#endif
+    if (wasActive) emit canvasRunningChanged();
+}
+
+void Backend::stopCanvas()
+{
+    setCanvasError(QString());
+    if (m_canvasLauncher && m_canvasLauncher->isRunning()) {
+        // Unregister the callback before stopping the child so no sample can
+        // reference a dying IPC object.
+        if (m_canvasIpc) m_canvasIpc->unregisterSink();
+#ifdef USE_RUST_CORE
+        if (m_rustStylus) ink_stylus_set_canvas_sink(m_rustStylus, nullptr, nullptr);
+#endif
+        if (m_canvasIpc) m_canvasIpc->disconnectClient();
+        m_canvasLauncher->stop(); // emits runningChanged -> onCanvasRunningChanged -> cleanupCanvas
+    } else {
+        cleanupCanvas();
+    }
+    if (m_canvasIpc) m_canvasIpc->closeServer();
+}
+
+void Backend::onCanvasRunningChanged()
+{
+    if (m_canvasLauncher && m_canvasLauncher->isRunning()) {
+        emit canvasRunningChanged();
+        return;
+    }
+    const QString error = m_canvasLauncher ? m_canvasLauncher->lastError() : QString();
+    cleanupCanvas();
+    if (!error.isEmpty()) setCanvasError(error);
+}
+
+void Backend::toggleCanvas()
+{
+    if (isCanvasRunning()) stopCanvas();
+    else startCanvas(QString());
+}
+
+void Backend::openCanvasFile(const QString &path)
+{
+    const QString trimmed = path.trimmed();
+    if (trimmed.isEmpty()) return;
+    if (isCanvasRunning()) stopCanvas();
+    startCanvas(trimmed);
 }
 
 void Backend::toggleWifi() {

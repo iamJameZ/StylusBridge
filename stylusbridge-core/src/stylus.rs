@@ -81,6 +81,20 @@ fn epoch_ms() -> i32 {
         .unwrap_or(0)
 }
 
+/// Mapped pen state mirroring the values placed in the uinput frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PenSample {
+    pub x: i32,
+    pub y: i32,
+    pub pressure: f32,
+    pub tilt_x: i32,
+    pub tilt_y: i32,
+    pub tool: u8,
+    pub touching: bool,
+    pub button_pressed: bool,
+    pub timestamp_ns: u64,
+}
+
 pub struct StylusEngine {
     ready: bool,
     geometry: Geometry,
@@ -93,6 +107,7 @@ pub struct StylusEngine {
     click_key: u16,
     active_tool: i32, // -1 none, 1 pen, 2 eraser
     current_pressure: f32,
+    last_sample: Option<PenSample>,
     last_event_ns: AtomicU64,
     last_alive_ns: AtomicU64,
     watchdog_running: AtomicBool,
@@ -119,6 +134,7 @@ impl StylusEngine {
             click_key: 0,
             active_tool: -1,
             current_pressure: 0.0,
+            last_sample: None,
             last_event_ns: AtomicU64::new(now),
             last_alive_ns: AtomicU64::new(now),
             watchdog_running: AtomicBool::new(false),
@@ -190,6 +206,12 @@ impl StylusEngine {
         self.current_pressure
     }
 
+    /// Mapped values from the most recent frame, without recomputing geometry
+    /// or pressure. `None` until the first position event.
+    pub fn last_sample(&self) -> Option<PenSample> {
+        self.last_sample
+    }
+
     #[inline]
     pub fn note_stream_alive(&self) {
         self.last_alive_ns.store(monotonic_ns(), Ordering::Relaxed);
@@ -245,14 +267,16 @@ impl StylusEngine {
             frame.push(ET_ABSOLUTE, EC_ABSOLUTE_X, final_x);
             frame.push(ET_ABSOLUTE, EC_ABSOLUTE_Y, final_y);
 
-            if is_touching {
+            let pressure_value = if is_touching {
                 let p = self.pressure.evaluate_float(event.pressure);
                 frame.push(ET_KEY, EC_KEY_TOUCH, 1);
                 frame.push(ET_ABSOLUTE, EC_ABSOLUTE_PRESSURE, p);
+                p
             } else {
                 frame.push(ET_KEY, EC_KEY_TOUCH, 0);
                 frame.push(ET_ABSOLUTE, EC_ABSOLUTE_PRESSURE, 0);
-            }
+                0
+            };
 
             let click_key = if is_button_pressed {
                 match self.pen_button {
@@ -281,6 +305,18 @@ impl StylusEngine {
             }
             frame.push(ET_ABSOLUTE, ABS_TILT_X, tilt_x);
             frame.push(ET_ABSOLUTE, ABS_TILT_Y, tilt_y);
+
+            self.last_sample = Some(PenSample {
+                x: final_x,
+                y: final_y,
+                pressure: pressure_value as f32 / 65535.0,
+                tilt_x,
+                tilt_y,
+                tool: target_tool as u8,
+                touching: is_touching,
+                button_pressed: is_button_pressed,
+                timestamp_ns: now,
+            });
         } else {
             self.lift_pen_locked(&mut frame, &mut err);
         }
@@ -356,6 +392,12 @@ impl StylusEngine {
         self.button_pressed = false;
         self.current_pressure = 0.0;
         self.active_tool = -1;
+        if let Some(sample) = &mut self.last_sample {
+            sample.touching = false;
+            sample.button_pressed = false;
+            sample.pressure = 0.0;
+            sample.timestamp_ns = monotonic_ns();
+        }
     }
 }
 
@@ -545,6 +587,49 @@ mod tests {
         let frame = s.watchdog_tick().unwrap();
         assert_eq!(s.active_tool, -1);
         assert_eq!(syn_count(&frame), 1);
+    }
+
+    #[test]
+    fn last_sample_matches_emitted_frame() {
+        let mut s = configured_engine();
+        let frame = s.on_event(&ev(ACTION_DOWN, 2, 1234, 5678, 0.25)).unwrap();
+        let sample = s.last_sample().unwrap();
+        assert_eq!(Some(sample.x), last_value(&frame, ET_ABSOLUTE, EC_ABSOLUTE_X));
+        assert_eq!(Some(sample.y), last_value(&frame, ET_ABSOLUTE, EC_ABSOLUTE_Y));
+        let pressure = last_value(&frame, ET_ABSOLUTE, EC_ABSOLUTE_PRESSURE).unwrap();
+        assert_eq!(sample.pressure, pressure as f32 / 65535.0);
+        assert_eq!(sample.tilt_x, last_value(&frame, ET_ABSOLUTE, ABS_TILT_X).unwrap());
+        assert_eq!(sample.tilt_y, last_value(&frame, ET_ABSOLUTE, ABS_TILT_Y).unwrap());
+        assert_eq!(sample.tool, 1);
+        assert!(sample.touching);
+        assert!(!sample.button_pressed);
+        assert!(sample.timestamp_ns > 0);
+
+        let eraser = s.on_event(&ev(ACTION_MOVE, 4, 1234, 5678, 0.25)).unwrap();
+        let sample = s.last_sample().unwrap();
+        assert_eq!(sample.tool, 2);
+        assert!(sample.touching);
+        assert_eq!(
+            Some(sample.tilt_x),
+            last_value(&eraser, ET_ABSOLUTE, ABS_TILT_X)
+        );
+
+        s.on_event(&ev(ACTION_UP, 4, 1234, 5678, 0.0));
+        let sample = s.last_sample().unwrap();
+        assert!(!sample.touching);
+        assert_eq!(sample.pressure, 0.0);
+    }
+
+    #[test]
+    fn release_clears_sample_touch_state() {
+        let mut s = configured_engine();
+        s.on_event(&ev(ACTION_DOWN, 2, 100, 200, 0.5));
+        assert!(s.last_sample().unwrap().touching);
+        s.release_pen();
+        let sample = s.last_sample().unwrap();
+        assert!(!sample.touching);
+        assert!(!sample.button_pressed);
+        assert_eq!(sample.pressure, 0.0);
     }
 
     #[test]

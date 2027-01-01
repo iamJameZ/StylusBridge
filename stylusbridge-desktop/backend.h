@@ -24,6 +24,8 @@
 #include "pressuretranslator.h"
 #include "bluetoothserver.h"
 #include "packetdecoder.h"
+#include "canvasipc.h"
+#include "canvaslauncher.h"
 #ifdef USE_RUST_CORE
 #include "inkbridge.h"
 #endif
@@ -57,6 +59,8 @@ class Backend : public QObject
     Q_PROPERTY(bool wifiAddressNeeded READ wifiAddressNeeded NOTIFY wifiAddressChanged)
     Q_PROPERTY(QString wifiPassword READ wifiPassword WRITE setWifiPassword NOTIFY wifiPasswordChanged)
     Q_PROPERTY(QString inputError READ inputError NOTIFY inputErrorChanged)
+    Q_PROPERTY(bool canvasRunning READ isCanvasRunning NOTIFY canvasRunningChanged)
+    Q_PROPERTY(QString canvasError READ canvasError NOTIFY canvasErrorChanged)
 
 
 public:
@@ -95,6 +99,10 @@ public:
     bool wifiAddressNeeded() const { return m_wifiAddressNeeded; } // Not found by itself
     // Why the virtual tablet could not be created; empty when it works.
     QString inputError() const { return m_inputError; }
+    bool isCanvasRunning() const;
+    QString canvasError() const { return m_canvasError; }
+    Q_INVOKABLE void toggleCanvas();
+    Q_INVOKABLE void openCanvasFile(const QString &path);
 
     // --- NEW: Auto-Connect Public Methods ---
     Q_INVOKABLE void startAutoConnect();
@@ -142,6 +150,8 @@ signals:
     void wifiPasswordChanged();
     void wifiAddressChanged();
     void wifiFixChanged();
+    void canvasRunningChanged();
+    void canvasErrorChanged();
 
 private:
     VirtualStylus *m_stylus;
@@ -208,6 +218,17 @@ private:
     std::thread m_rustWatchdogThread;
     void syncRustSettings();
 #endif
+
+    // --- Native canvas companion ---
+    CanvasIpc *m_canvasIpc = nullptr;
+    CanvasLauncher *m_canvasLauncher = nullptr;
+    QString m_canvasError;
+    bool m_canvasActive = false;
+    void startCanvas(const QString &initialFile);
+    void stopCanvas();
+    void cleanupCanvas();
+    void setCanvasError(const QString &error);
+    void onCanvasRunningChanged();
 
     // --- NEW: Auto-Connect Private Members ---
     std::atomic<bool> m_autoScanRunning;

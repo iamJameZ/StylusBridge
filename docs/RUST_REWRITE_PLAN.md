@@ -14,6 +14,7 @@
 | WP3 — Android native ring + JNI | **Done** | `android.rs` JNI, `NativeCore.kt`, `NativeQueue.kt`, `PacketSink.kt`; `TouchListener` batches historical samples in one native call; JVM fallback keeps unit tests runnable |
 | WP4 — Rust-owned transport I/O | Implemented (hardware matrix pending) | Desktop Bluetooth direct callback; Rust Wi-Fi transport behind `USE_RUST_WIFI` (Qt fallback tested); Android native fd transports for USB/TCP and JNI stream sink for RFCOMM with shared 100 ms heartbeat; Kotlin fallback when native `.so` absent |
 | WP5 — Legacy cleanup & release | Not started | Dead C++ files (`hid.cpp`, `log.c`, `error.c`, etc.) retained for `test_virtualstylus` until tests are ported |
+| Native Canvas companion | Implemented (hardware acceptance pending) | Pinned `excalidraw-rs` fork in `stylusbridge-desktop/third_party/excalidraw-rs`; `InkPenSample` sink in `ffi.rs`/`inkbridge.h`; `canvasipc`/`canvaslauncher`; `ENABLE_NATIVE_CANVAS`; docs in `docs/NATIVE_CANVAS.md`, roadmap in `docs/NATIVE_CANVAS_ROADMAP.md` |
 
 ---
 

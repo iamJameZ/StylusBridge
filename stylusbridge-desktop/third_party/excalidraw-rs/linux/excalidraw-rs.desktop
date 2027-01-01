@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Excalidraw RS
+Comment=Draw hand-drawn style diagrams
+Exec=excalidraw-rs %F
+Icon=excalidraw-rs
+Categories=Graphics;2DGraphics;VectorGraphics;
+MimeType=application/vnd.excalidraw+json;
+StartupWMClass=excalidraw-rs
+Terminal=false

@@ -9,7 +9,7 @@ StylusBridge moves the per-sample input pipeline into a dependency-free Rust cra
 
 The wire protocol, Wi-Fi handshake v2, and Android Open Accessory identity are kept compatible with InkBridge 1.1.x, so both apps interoperate during the transition.
 
-The project is also being designed for a **dedicated native canvas** to be integrated later.
+The project also includes an optional **native canvas companion** built from a pinned `excalidraw-rs` fork (see [Native Canvas](#native-canvas-optional)).
 
 ## Layout
 
@@ -46,6 +46,22 @@ ctest --test-dir build --output-on-failure
 Pass `-DUSE_RUST_CORE=OFF` to build the original C++ hot path without Rust.
 Pass `-DUSE_RUST_WIFI=OFF` to keep the Qt Wi-Fi socket transport instead of the Rust
 transport (requires `USE_RUST_CORE=ON`).
+
+## Native Canvas (optional)
+
+`-DENABLE_NATIVE_CANVAS=ON` builds and installs the pinned native
+[`excalidraw-rs`](https://github.com/Venom-a/excalidraw-rs) companion
+(`stylusbridge-desktop/third_party/excalidraw-rs`, commit
+`e523854482ce194644bed618f214ee82a2483775`). The Qt sidebar then shows **Open
+Native Canvas**; pen input keeps flowing through `/dev/uinput` for tablet mode
+while the Rust core also sends pressure-aware `InkPenSample` frames over a
+local Unix socket to the companion, with eraser/tool bridging, OS pointer
+filtering, backpressure drops, and clean child lifecycle management.
+
+The companion is MIT-licensed; its license and third-party notices are
+installed under `share/doc/stylusbridge/licenses/`. See
+[docs/NATIVE_CANVAS.md](docs/NATIVE_CANVAS.md) for architecture, IPC protocol,
+fork patches, troubleshooting, and hardware acceptance status.
 
 ## Testing the Rust core
 

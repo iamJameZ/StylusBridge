@@ -5,6 +5,7 @@ project(StylusBridge VERSION 0.1.0 LANGUAGES CXX C)
 
 option(USE_RUST_CORE "Use the Rust stylusbridge-core input hot path" ON)
 option(USE_RUST_WIFI "Use the Rust Wi-Fi transport (requires USE_RUST_CORE)" ON)
+option(ENABLE_NATIVE_CANVAS "Build and install the native excalidraw-rs companion canvas" OFF)
 
 # -----------------------------------------------------------------------------
 # 1. Project Configuration & C++20 Standard
@@ -46,6 +47,12 @@ set(PROJECT_SOURCES
     bluetoothserver.cpp
     bluetoothserver.h
     protocol.h
+
+    # Native canvas companion IPC and launcher
+    canvasipc.cpp
+    canvasipc.h
+    canvaslauncher.cpp
+    canvaslauncher.h
 
     # Logic (Preserved from Phase 3/4)
     accessory.cpp
@@ -112,6 +119,41 @@ if(USE_RUST_CORE)
         target_compile_definitions(StylusBridge PRIVATE USE_RUST_WIFI)
     endif()
     target_link_libraries(StylusBridge PRIVATE "${RUST_CORE_A}" pthread dl m)
+endif()
+
+# -----------------------------------------------------------------------------
+# 4b. Native canvas companion (optional, built from the pinned fork)
+# -----------------------------------------------------------------------------
+if(ENABLE_NATIVE_CANVAS)
+    find_program(CARGO_EXECUTABLE cargo REQUIRED)
+    include(ExternalProject)
+    set(EXCALIDRAW_RS_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/excalidraw-rs")
+    set(EXCALIDRAW_RS_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/excalidraw-rs-target")
+    set(EXCALIDRAW_RS_BINARY "${CMAKE_CURRENT_BINARY_DIR}/excalidraw-rs")
+
+    ExternalProject_Add(excalidraw_rs_companion
+        SOURCE_DIR "${EXCALIDRAW_RS_SOURCE_DIR}"
+        CONFIGURE_COMMAND ""
+        BUILD_COMMAND ${CMAKE_COMMAND} -E env "CARGO_TARGET_DIR=${EXCALIDRAW_RS_TARGET_DIR}"
+            "${CARGO_EXECUTABLE}" build --release
+            --manifest-path "${EXCALIDRAW_RS_SOURCE_DIR}/Cargo.toml"
+        BUILD_BYPRODUCTS "${EXCALIDRAW_RS_TARGET_DIR}/release/excalidraw-rs"
+        BUILD_IN_SOURCE FALSE
+        BUILD_ALWAYS TRUE
+        INSTALL_COMMAND ${CMAKE_COMMAND} -E copy
+            "${EXCALIDRAW_RS_TARGET_DIR}/release/excalidraw-rs" "${EXCALIDRAW_RS_BINARY}"
+        INSTALL_BYPRODUCTS "${EXCALIDRAW_RS_BINARY}"
+    )
+    # Always let cargo decide whether source files changed; the ExternalProject
+    # stamp alone would miss edits to the vendored fork.
+    add_dependencies(StylusBridge excalidraw_rs_companion)
+    target_compile_definitions(StylusBridge PRIVATE ENABLE_NATIVE_CANVAS)
+    install(PROGRAMS "${EXCALIDRAW_RS_BINARY}" DESTINATION libexec/stylusbridge)
+    install(FILES "${EXCALIDRAW_RS_SOURCE_DIR}/LICENSE"
+        DESTINATION share/doc/stylusbridge/licenses
+        RENAME excalidraw-rs-LICENSE)
+    install(DIRECTORY "${EXCALIDRAW_RS_SOURCE_DIR}/licenses/"
+        DESTINATION share/doc/stylusbridge/licenses/excalidraw-rs)
 endif()
 
 # -----------------------------------------------------------------------------
@@ -189,7 +231,11 @@ set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
     "${CMAKE_CURRENT_SOURCE_DIR}/packaging/postinst;${CMAKE_CURRENT_SOURCE_DIR}/packaging/prerm")
 
 set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
-set(CPACK_RPM_PACKAGE_LICENSE "AGPL-3.0-or-later")
+if(ENABLE_NATIVE_CANVAS)
+    set(CPACK_RPM_PACKAGE_LICENSE "AGPL-3.0-or-later AND MIT")
+else()
+    set(CPACK_RPM_PACKAGE_LICENSE "AGPL-3.0-or-later")
+endif()
 set(CPACK_RPM_PACKAGE_REQUIRES "qt5-qtquickcontrols2, qt5-qtgraphicaleffects, qt5-qtsvg")
 set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${CMAKE_CURRENT_SOURCE_DIR}/packaging/postinst")
 set(CPACK_RPM_PRE_UNINSTALL_SCRIPT_FILE "${CMAKE_CURRENT_SOURCE_DIR}/packaging/prerm")
